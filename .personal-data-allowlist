@@ -1,0 +1,14 @@
+# Testlerde ve açıklamalarda kullanılan SAHTE değerler (gerçek kişiye ait değil).
+# Kişisel veri kontrolü bu değerleri bulgu saymaz. Gerçek bir değer buraya asla eklenmez.
+
+# Telefon (sahte)
+5321234567
+2121234567
+
+# TC kimlik no (sahte, kontrol haneleri geçerli)
+10000000146
+12345678950
+
+# Vergi no (sahte, kontrol hanesi geçerli)
+1234567890
+9876543217

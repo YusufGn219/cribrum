@@ -3,22 +3,12 @@
 from __future__ import annotations
 
 import json
-import re
 from collections.abc import Mapping
 from datetime import datetime
 from typing import Any
 
 from cribrum.core.adapter import ParseError
-
-_EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
-# Telefon biçimleri: 0532 123 45 67, +90 532 123 45 67, (0532) 123 45 67, 5321234567.
-# Rakamla bitişik uzun diziler (sipariş no) ve tarih-saat ("2026-11-26 12:00") eşleşmez.
-_PHONE = re.compile(
-    r"(?<!\d)(?:\+\d{1,3}[\s-]?)?\(?0?\d{3}\)?[\s-]?\d{3}[\s-]?\d{2}[\s-]?\d{2}(?!\d)"
-)
-
-EMAIL_MASK = "[email]"
-PHONE_MASK = "[telefon]"
+from cribrum.core.privacy import mask_identifiers
 
 
 def try_json_object(content: str) -> dict[str, Any] | None:
@@ -63,8 +53,8 @@ def parse_timestamp(value: Any, field: str) -> datetime:
 
 
 def mask_personal_data(text: str) -> str:
-    """Serbest metindeki e-posta ve telefon numaralarını maskeler.
+    """Düz metindeki e-posta, telefon, TC kimlik no ve vergi no'yu maskeler.
 
-    Bilinen sınır: metin içindeki kişi adları güvenilir biçimde bulunamaz, maskelenmez.
+    Kurallar `cribrum.core.privacy` içinde. Bilinen sınır: kişi adları bulunamaz.
     """
-    return _PHONE.sub(PHONE_MASK, _EMAIL.sub(EMAIL_MASK, text))
+    return mask_identifiers(text)

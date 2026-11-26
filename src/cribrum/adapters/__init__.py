@@ -3,12 +3,19 @@
 from __future__ import annotations
 
 from cribrum.adapters.app_log import AppLogAdapter
+from cribrum.adapters.issue_tracker import IssueTrackerAdapter
 from cribrum.adapters.status_page import StatusPageAdapter
 from cribrum.adapters.support_form import SupportFormAdapter
 from cribrum.core.adapter import Adapter
 from cribrum.core.entities import EntityMap
 
-__all__ = ["AppLogAdapter", "StatusPageAdapter", "SupportFormAdapter", "default_adapters"]
+__all__ = [
+    "AppLogAdapter",
+    "IssueTrackerAdapter",
+    "StatusPageAdapter",
+    "SupportFormAdapter",
+    "default_adapters",
+]
 
 
 def default_adapters(entities: EntityMap | None = None) -> list[Adapter]:
@@ -18,4 +25,5 @@ def default_adapters(entities: EntityMap | None = None) -> list[Adapter]:
         StatusPageAdapter(entities),
         AppLogAdapter(entities),
         SupportFormAdapter(entities),
+        IssueTrackerAdapter(entities),
     ]
