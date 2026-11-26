@@ -1,0 +1,28 @@
+{
+  "id": "inc-7f3k2p",
+  "name": "Ödeme API'sinde yüksek hata oranı",
+  "status": "identified",
+  "impact": "major",
+  "created_at": "2026-11-20T14:02:11.000+03:00",
+  "updated_at": "2026-11-20T14:35:40.000+03:00",
+  "started_at": "2026-11-20T13:58:00.000+03:00",
+  "resolved_at": null,
+  "shortlink": "https://stspg.io/synthetic-1",
+  "components": [
+    {"id": "cmp-1", "name": "Payment API", "status": "major_outage"}
+  ],
+  "incident_updates": [
+    {
+      "id": "upd-2",
+      "status": "identified",
+      "body": "Sorun bulundu: ödeme sağlayıcısına giden bağlantılar zaman aşımına uğruyor. Düzeltme uygulanıyor.",
+      "created_at": "2026-11-20T14:35:40.000+03:00"
+    },
+    {
+      "id": "upd-1",
+      "status": "investigating",
+      "body": "Ödeme işlemlerinde artan hata oranını inceliyoruz.",
+      "created_at": "2026-11-20T14:02:11.000+03:00"
+    }
+  ]
+}

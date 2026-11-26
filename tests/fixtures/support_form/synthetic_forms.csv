@@ -1,0 +1,6 @@
+ticket_id,submitted_at,channel,customer_name,email,phone,area,subject,message
+T-1001,2026-11-20T14:05:00+03:00,form,Ayşe Yılmaz,ayse@example.com,0532 123 45 67,Ödeme,Ödeme yapamıyorum,"Kartımla ödeme yaparken sürekli hata alıyorum. Bana ayse@example.com adresinden ya da 0532 123 45 67 numarasından ulaşabilirsiniz."
+T-1002,2026-11-20T14:07:30+03:00,email,Mehmet Öz,mehmet@example.com,,,Giriş sorunu,"Şifremi doğru girdiğim halde oturum açılmıyor.
+Sipariş no: 12345678901234, saat 2026-11-20 14:00 civarı."
+T-1003,2026-11-20T11:20:00Z,form,Can Işık,can@example.com,,,Genel şikâyet,"Uygulama çok yavaş, her şey bekliyor."
+T-1004,2026-11-20T15:00:00+03:00,form,Deniz Ünal,deniz@example.com,,,,"Ödemede sorun var ve giriş de yapamıyorum."

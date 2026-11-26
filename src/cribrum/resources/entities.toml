@@ -1,0 +1,9 @@
+# Varlık takma adları (SENTETİK örnek: hayali küçük bir SaaS ekibi).
+# Sol taraf varlığın kısa adı, sağ taraf kaynaklarda geçen diğer adları.
+# Eşleştirme büyük/küçük harf, aksan ve ı/i farkına duyarsızdır; varlığın kendi adı da takma ad sayılır.
+
+payment = ["payment-svc", "payment-api", "payments", "Ödeme API", "ödeme", "iade"]
+database = ["db", "db-primary", "postgres", "veritabanı"]
+auth = ["auth-svc", "login", "giriş", "oturum"]
+notifications = ["notification-svc", "bildirim", "e-posta gönderimi"]
+api = ["api-gateway", "public api", "API"]

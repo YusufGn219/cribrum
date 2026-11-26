@@ -1,0 +1,5 @@
+{"ts": "2026-11-20T13:58:04+03:00", "level": "ERROR", "service": "payment-svc", "event": "provider_timeout", "message": "Ödeme sağlayıcısı 10 sn içinde yanıt vermedi", "request_id": "req-001", "status_code": 504}
+{"ts": "2026-11-20T13:58:09+03:00", "level": "ERROR", "service": "payment-svc", "event": "provider_timeout", "message": "Ödeme sağlayıcısı 10 sn içinde yanıt vermedi", "request_id": "req-002", "status_code": 504}
+{"ts": "2026-11-20T10:58:30Z", "level": "WARN", "service": "db-primary", "event": "pool_exhausted", "message": "Bağlantı havuzu %95 dolu"}
+{"ts": "2026-11-20T11:01:00.250+00:00", "level": "INFO", "service": "auth-svc", "event": "deploy", "message": "Sürüm 4.12.0 yayına alındı"}
+{"ts": "2026-11-20T14:10:00+03:00", "level": "CRITICAL", "service": "inventory-svc", "message": "Stok senkronizasyonu durdu\nayrıntı: kuyruk 12.000 mesajda"}
