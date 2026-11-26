@@ -1,0 +1,33 @@
+# Ortam profille seçilir:
+#   docker compose --profile dev run --rm dev    -> testler (sentetik veri, data/dev.db)
+#   docker compose --profile prod run --rm prod  -> çalışma (gerçek yerel veri, data/prod.db)
+# Dışarıya port açılmaz.
+name: cribrum
+
+services:
+  dev:
+    profiles: ["dev"]
+    build:
+      context: .
+      target: dev
+    image: cribrum:dev
+    environment:
+      CRIBRUM_ENV: dev
+      CRIBRUM_DATA_DIR: /app/data
+    volumes:
+      - ./src:/app/src
+      - ./tests:/app/tests
+      - ./pyproject.toml:/app/pyproject.toml:ro
+      - ./data:/app/data
+
+  prod:
+    profiles: ["prod"]
+    build:
+      context: .
+      target: prod
+    image: cribrum:prod
+    environment:
+      CRIBRUM_ENV: prod
+      CRIBRUM_DATA_DIR: /app/data
+    volumes:
+      - ./data:/app/data
