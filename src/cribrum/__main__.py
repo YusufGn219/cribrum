@@ -2,12 +2,19 @@
 
 - `cribrum`: sürüm, ortam ve veritabanı (parolasız).
 - `cribrum db migrate`: bekleyen şema göçlerini uygular.
-- `cribrum ingest <dosya...> --source-id <kimlik>`: dosyaları yükler.
+- `cribrum ingest <dosya...> --source-id <kimlik>`: dosyaları yükler, sonra gruplar.
+- `cribrum reprocess`: karantinayı ve eski adaptör sürümü sinyallerini yeniden işler, sonra
+  gruplar.
 
-Çıkış kodu: 0 başarılı (karantinaya giden kayıt özette görünür), 1 yükleme ya da veritabanı
-hatası, 2 geçersiz kullanım ya da ayar.
+Çıkış kodu:
+- 0 başarılı.
+- 1 yükleme, veritabanı ya da gruplama hatası (3'ten önceliklidir).
+- 2 geçersiz kullanım ya da ayar.
+- 3 iş tamamlandı ama kayıt kaldı: `ingest` bu koşuda en az bir kaydı karantinaya yazdı,
+  `reprocess` sonrası en az bir kayıt hâlâ başarısız.
 
-Dosya hatası yalnız o dosyayı düşürür, sonrakiler denenir. Veritabanı hatasında durulur.
+Dosya hatası yalnız o dosyayı düşürür, sonrakiler denenir ve gruplama yine çalışır.
+Veritabanı hatasında durulur ve gruplama çalışmaz.
 Beklenmeyen hatalar (programlama hatası) yakalanmaz.
 """
 
@@ -27,12 +34,21 @@ from cribrum import __version__
 from cribrum.adapters import default_adapters
 from cribrum.config import Settings, load_settings
 from cribrum.core.schema import RawRecord
-from cribrum.ingest import FileReport, IngestError, ingest_file
+from cribrum.grouping import group_signals
+from cribrum.ingest import (
+    FileReport,
+    IngestError,
+    RawIdMismatchError,
+    ReprocessReport,
+    ingest_file,
+    reprocess_records,
+)
 from cribrum.store import SchemaOutdatedError, ensure_current, migrate
 
 CONNECT_TIMEOUT_SECONDS = 10
 EXIT_FAILURE = 1
 EXIT_USAGE = 2
+EXIT_INCOMPLETE = 3
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -51,11 +67,26 @@ def build_parser() -> argparse.ArgumentParser:
     ingest = commands.add_parser(
         "ingest",
         help="load files into the database",
-        description="Load .json, .jsonl or .csv files. Each file is one transaction.",
+        description=(
+            "Load .json, .jsonl or .csv files, then group signals into incidents. "
+            "Each file is one transaction. Exit code: 0 ok, 1 failure, 2 usage or settings, "
+            "3 completed but records went to quarantine."
+        ),
         allow_abbrev=False,
     )
     ingest.add_argument("files", nargs="+", type=Path, metavar="FILE")
     ingest.add_argument("--source-id", required=True, help="identifier of the data source")
+
+    commands.add_parser(
+        "reprocess",
+        help="retry quarantined and outdated records",
+        description=(
+            "Normalize unresolved quarantine records and signals of outdated adapter versions "
+            "again, then group signals into incidents. Exit code: 0 ok, 1 failure, "
+            "2 usage or settings, 3 completed but some records still fail."
+        ),
+        allow_abbrev=False,
+    )
     return parser
 
 
@@ -74,6 +105,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
     if args.command == "db":
         return _migrate(settings)
+    if args.command == "reprocess":
+        return _reprocess(settings)
     return _ingest(settings, args.files, args.source_id)
 
 
@@ -99,7 +132,7 @@ def _ingest(settings: Settings, files: list[Path], source_id: str) -> int:
         return EXIT_USAGE
 
     adapters = default_adapters()
-    failed = 0
+    failed = quarantined = 0
     try:
         with _connect(settings) as conn:
             ensure_current(conn)
@@ -116,11 +149,15 @@ def _ingest(settings: Settings, files: list[Path], source_id: str) -> int:
                     _error(f"{path.as_posix()}: not confirmed as saved")
                     for skipped in files[index + 1 :]:
                         _error(f"{skipped.as_posix()}: not processed")
+                    _error("grouping did not run")
                     return EXIT_FAILURE
                 else:
+                    quarantined += len(report.quarantined)
                     _print_report(report)
+            saved = "records were saved, but " if failed < len(files) else ""
+            grouped = _group(settings, conn, f"{saved}grouping did not happen")
     except SchemaOutdatedError as exc:
-        _error(f"{exc}; for pending migrations run: cribrum db migrate")
+        _schema_error(exc)
         return EXIT_FAILURE
     except psycopg.Error as exc:
         _database_error(settings, exc)
@@ -128,8 +165,60 @@ def _ingest(settings: Settings, files: list[Path], source_id: str) -> int:
 
     if failed:
         _error(f"{failed} of {len(files)} file(s) failed")
+    if failed or not grouped:
         return EXIT_FAILURE
-    return 0
+    return EXIT_INCOMPLETE if quarantined else 0
+
+
+def _reprocess(settings: Settings) -> int:
+    adapters = default_adapters()
+    try:
+        with _connect(settings) as conn:
+            ensure_current(conn)
+            print(f"reprocessing {settings.database_label} (env: {settings.env})")
+            try:
+                report = reprocess_records(conn, adapters)
+            except RawIdMismatchError as exc:
+                _error(f"{exc}; nothing was changed; grouping did not run")
+                return EXIT_FAILURE
+            except psycopg.Error as exc:
+                _database_error(settings, exc)
+                _error("reprocess not confirmed as saved; grouping did not run")
+                return EXIT_FAILURE
+            _print_reprocess_report(report)
+            grouped = _group(
+                settings, conn, "reprocessed records were saved, but grouping did not happen"
+            )
+    except SchemaOutdatedError as exc:
+        _schema_error(exc)
+        return EXIT_FAILURE
+    except psycopg.Error as exc:
+        _database_error(settings, exc)
+        return EXIT_FAILURE
+
+    if not grouped:
+        return EXIT_FAILURE
+    return EXIT_INCOMPLETE if report.failures else 0
+
+
+def _group(settings: Settings, conn: psycopg.Connection, failure_message: str) -> bool:
+    """Gruplamayı çalıştırıp özetini yazar; veritabanı hatasında `False` döner."""
+    try:
+        report = group_signals(conn)
+    except psycopg.Error as exc:
+        _database_error(settings, exc)
+        _error(failure_message)
+        return False
+    except Exception:
+        # Hata yutulmaz; kullanıcı neyin kaydedildiğini yine de bilsin.
+        _error(failure_message)
+        raise
+    print(
+        f"grouping: signals={report.signals} incidents={report.incidents} new={report.new} "
+        f"updated={report.updated} removed={report.removed} needs_triage={report.needs_triage}"
+    )
+    sys.stdout.flush()
+    return True
 
 
 def _connect(settings: Settings) -> psycopg.Connection:
@@ -153,6 +242,29 @@ def _print_report(report: FileReport) -> None:
         )
     # Sonraki dosya düşerse bu özet tamponda kalıp hata mesajının arkasına geçmesin.
     sys.stdout.flush()
+
+
+def _print_reprocess_report(report: ReprocessReport) -> None:
+    print(
+        f"quarantine: checked={report.quarantine_checked} resolved={report.resolved} "
+        f"still_failing={report.quarantine_checked - report.resolved}"
+    )
+    print(
+        f"outdated signals: checked={report.signals_checked} updated={report.updated} "
+        f"failed={report.signals_checked - report.updated}"
+    )
+    # Kayıt içeriği ve karantina açıklaması yazdırılmaz.
+    for item in report.failures:
+        kept = "quarantine row" if item.target == "quarantine" else "old signal"
+        print(
+            f"  failed ({kept} kept): {item.reason} "
+            f"(adapter: {item.adapter or 'none'}, raw_id: {item.raw_id[:12]})"
+        )
+    sys.stdout.flush()
+
+
+def _schema_error(exc: SchemaOutdatedError) -> None:
+    _error(f"{exc}; for pending migrations run: cribrum db migrate")
 
 
 def _database_error(settings: Settings, exc: psycopg.Error) -> None:

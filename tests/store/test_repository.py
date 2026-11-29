@@ -101,6 +101,7 @@ def test_signal_round_trip_in_another_time_zone(db):
 
     stored_at = row.pop("stored_at")
     assert stored_at.tzinfo is not None
+    assert row.pop("incident_id") is None
     loaded = Signal.model_validate(row)
     assert loaded == signal
     assert {k: type(v) for k, v in loaded.attributes.items()} == {

@@ -12,6 +12,10 @@ from db_support import connect_test_db
 ALL = [m.name for m in available()]
 
 
+def test_known_migrations_are_in_order():
+    assert ALL == ["001_initial.sql", "002_incidents.sql"]
+
+
 def _tables(conn: psycopg.Connection) -> set[str]:
     with conn.transaction():
         rows = conn.execute("SELECT tablename FROM pg_tables WHERE schemaname = 'public'")
@@ -32,7 +36,8 @@ def test_migrate_is_durable_and_leaves_the_connection_idle(empty_db, db_url, aut
     with connect_test_db(db_url) as other:
         ensure_current(other)
         assert other.info.transaction_status == TransactionStatus.IDLE
-        assert {"raw_records", "signals", "quarantine", "schema_migrations"} <= _tables(other)
+        expected = {"raw_records", "signals", "quarantine", "incidents", "schema_migrations"}
+        assert expected <= _tables(other)
 
 
 def test_second_migrate_does_nothing(db):
@@ -55,7 +60,7 @@ def test_migrate_refuses_to_run_inside_a_transaction_block(empty_db):
 
 
 def test_unmigrated_database_is_rejected_and_not_migrated_silently(empty_db):
-    with pytest.raises(SchemaOutdatedError, match="001_initial.sql"):
+    with pytest.raises(SchemaOutdatedError, match="001_initial.sql, 002_incidents.sql"):
         ensure_current(empty_db)
 
     assert empty_db.info.transaction_status == TransactionStatus.IDLE
