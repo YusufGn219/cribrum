@@ -12,3 +12,8 @@
 # Vergi no (sahte, kontrol hanesi geçerli)
 1234567890
 9876543217
+
+# E-posta sanılan veritabanı adresi parçaları (yerel geliştirme parolası, test parolası, etiket)
+cribrum@127.0.0.1
+s3cr3t@127.0.0.1
+cribrum_dev@127.0.0.1

@@ -11,6 +11,7 @@ license = "Apache-2.0"
 license-files = ["LICENSE"]
 dependencies = [
     "pydantic>=2.7",
+    "psycopg[binary]>=3.2",
 ]
 
 [project.optional-dependencies]
@@ -27,6 +28,7 @@ where = ["src"]
 
 [tool.setuptools.package-data]
 "cribrum.resources" = ["*.toml"]
+"cribrum.store" = ["migrations/*.sql"]
 
 [tool.ruff]
 line-length = 100

@@ -1,10 +1,62 @@
-# Ortam profille seçilir:
-#   docker compose --profile dev run --rm dev    -> testler (sentetik veri, data/dev.db)
-#   docker compose --profile prod run --rm prod  -> çalışma (gerçek yerel veri, data/prod.db)
-# Dışarıya port açılmaz.
+# Ortam profille seçilir (komutlar bu klasörden çalıştırılır):
+#   docker compose --profile dev run --rm --build dev    -> testler (sentetik veri)
+#   docker compose --profile prod run --rm --build prod  -> çalışma (gerçek yerel veri)
+#
+# Veritabanları (Postgres), iki ayrı sunucu:
+#   db-dev  : cribrum_dev ve cribrum_test. Makineden yalnız 127.0.0.1:20222.
+#             Yalnız başlatmak için: docker compose --profile dev up -d db-dev
+#   db-prod : cribrum_prod. Dışarıya port açılmaz.
+#
+# Prod parolası: CRIBRUM_PROD_DB_PASSWORD. Bu klasördeki, git'e girmeyen `.env`
+# dosyasına (CRIBRUM_PROD_DB_PASSWORD='...') ya da kabuk ortamına yazılır.
+#   - Boşsa db-prod ilk kurulumda hata verir, prod başlamaz.
+#   - Parola ilk kurulumda volume'a işlenir; sonradan .env'i değiştirmek onu değiştirmez.
+#   - `docker compose --profile prod config` çıktısı parolayı açık gösterir; paylaşmayın.
+# `:?` bilerek kullanılmadı: değişken yokken dev profilini de bozar.
 name: cribrum
 
 services:
+  db-dev:
+    profiles: ["dev"]
+    image: postgres:17-alpine
+    restart: unless-stopped
+    mem_limit: 512m
+    environment:
+      # Yalnız yerel geliştirme; src/cribrum/config.py ile aynı olmalı.
+      POSTGRES_USER: cribrum
+      POSTGRES_PASSWORD: cribrum
+      POSTGRES_DB: cribrum_dev
+    ports:
+      - "127.0.0.1:20222:5432"
+    volumes:
+      - db-dev-data:/var/lib/postgresql/data
+      - ./docker/db-dev-init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      # -h 127.0.0.1: ilk kurulumdaki geçici (yalnız soket) sunucu "sağlıklı" sayılmasın.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "cribrum", "-d", "cribrum_dev"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 10s
+
+  db-prod:
+    profiles: ["prod"]
+    image: postgres:17-alpine
+    restart: unless-stopped
+    mem_limit: 1g
+    environment:
+      POSTGRES_USER: cribrum
+      POSTGRES_PASSWORD: ${CRIBRUM_PROD_DB_PASSWORD:-}
+      POSTGRES_DB: cribrum_prod
+    volumes:
+      - db-prod-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "cribrum", "-d", "cribrum_prod"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 10s
+
   dev:
     profiles: ["dev"]
     build:
@@ -14,6 +66,11 @@ services:
     environment:
       CRIBRUM_ENV: dev
       CRIBRUM_DATA_DIR: /app/data
+      CRIBRUM_DATABASE_URL: postgresql://cribrum:cribrum@db-dev:5432/cribrum_dev
+      CRIBRUM_TEST_DATABASE_URL: postgresql://cribrum:cribrum@db-dev:5432/cribrum_test
+    depends_on:
+      db-dev:
+        condition: service_healthy
     volumes:
       - ./src:/app/src
       - ./tests:/app/tests
@@ -29,5 +86,14 @@ services:
     environment:
       CRIBRUM_ENV: prod
       CRIBRUM_DATA_DIR: /app/data
+      CRIBRUM_DATABASE_URL: postgresql://cribrum@db-prod:5432/cribrum_prod
+      PGPASSWORD: ${CRIBRUM_PROD_DB_PASSWORD:-}
+    depends_on:
+      db-prod:
+        condition: service_healthy
     volumes:
       - ./data:/app/data
+
+volumes:
+  db-dev-data:
+  db-prod-data:

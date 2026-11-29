@@ -13,21 +13,22 @@ def test_version_matches_installed_metadata():
     assert cribrum.__version__
 
 
-def test_main_prints_version_and_env(monkeypatch, capsys):
+def test_main_prints_version_env_and_database_without_password(monkeypatch, capsys):
     monkeypatch.setenv("CRIBRUM_ENV", "prod")
-    monkeypatch.setenv("CRIBRUM_DATA_DIR", "data")
+    monkeypatch.setenv("CRIBRUM_DATABASE_URL", "postgresql://u:s3cr3t@db-prod:5432/cribrum_prod")
 
-    assert main() == 0
+    assert main([]) == 0
 
-    out = capsys.readouterr().out
-    assert f"cribrum {cribrum.__version__}" in out
-    assert "env: prod" in out
-    assert "data/prod.db" in out
+    captured = capsys.readouterr()
+    assert f"cribrum {cribrum.__version__}" in captured.out
+    assert "env: prod" in captured.out
+    assert "db: cribrum_prod@db-prod:5432" in captured.out
+    assert "s3cr3t" not in captured.out + captured.err
 
 
 @pytest.mark.parametrize("bad_env", ["staging", "production", ""])
 def test_main_rejects_invalid_env(monkeypatch, capsys, bad_env):
     monkeypatch.setenv("CRIBRUM_ENV", bad_env)
 
-    assert main() == 2
+    assert main([]) == 2
     assert "Invalid CRIBRUM_ENV" in capsys.readouterr().err
