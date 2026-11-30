@@ -10,13 +10,22 @@
 - `cribrum runbooks search --pack <paket> "<metin>"`: paketin prosedürlerinde arar. Veritabanı,
   LLM ve ayar gerektirmez. "Prosedür yok" da başarılı sonuçtur (0). Çıkış: 0 başarılı,
   1 prosedür dosyası okunamadı, 2 geçersiz kullanım.
+- `cribrum triage [--source-id X] [--limit N] [--pack P | --ignore-source-labels]`: bekleyen
+  olayları en eskiden başlayarak triyaj eder. Öncelik koddan hesaplanır; model prosedür
+  kartını seçer. Yazdırılan özet sinyal başlıklarıdır (maskeli); gövde yazdırılmaz.
+  Acil önceliğin kanıt durumu yazdırılır. Yükseltme de başarılı sonuçtur (0). Sinyalleri
+  koşu sırasında değiştiği için beklemede kalan ya da isteğe özgü model hatasıyla atlanan
+  (kaydı yazılmayan) olay varsa 3; atlanan olayın yalnız kimliği yazdırılır. Sunucu çapındaki
+  model hatasında, art arda çok sayıda atlamada ya da veritabanı hatasında durur (1):
+  kaydedilen sonuçlar kalır, diğer olaylar beklemededir.
 
 Çıkış kodu:
 - 0 başarılı.
 - 1 yükleme, veritabanı ya da gruplama hatası (3'ten önceliklidir).
 - 2 geçersiz kullanım ya da ayar.
 - 3 iş tamamlandı ama kayıt kaldı: `ingest` bu koşuda en az bir kaydı karantinaya yazdı,
-  `reprocess` sonrası en az bir kayıt hâlâ başarısız.
+  `reprocess` sonrası en az bir kayıt hâlâ başarısız, `triage` sonrası beklemede kalan ya da
+  atlanan olay var.
 
 Dosya hatası yalnız o dosyayı düşürür, sonrakiler denenir ve gruplama yine çalışır.
 Veritabanı hatasında durulur ve gruplama çalışmaz.
@@ -38,6 +47,7 @@ from pydantic import ValidationError
 from cribrum import __version__
 from cribrum.adapters import default_adapters
 from cribrum.config import Settings, load_llm_settings, load_settings
+from cribrum.core.priority import PriorityRules
 from cribrum.core.runbooks import RunbookError, RunbookIndex
 from cribrum.core.schema import RawRecord
 from cribrum.grouping import group_signals
@@ -51,13 +61,20 @@ from cribrum.ingest import (
 )
 from cribrum.llm import LLMError, complete
 from cribrum.packs import PACK_NAMES, load_pack
-from cribrum.store import SchemaOutdatedError, ensure_current, migrate
+from cribrum.store import SchemaOutdatedError, ensure_current, list_pending_incidents, migrate
+from cribrum.triage import Outcome, PackRouter, Skipped, TriageStoppedError, triage_incidents
 
 CONNECT_TIMEOUT_SECONDS = 10
+MAX_TRIAGE_LIMIT = 1_000_000
 EXIT_FAILURE = 1
 EXIT_USAGE = 2
 EXIT_INCOMPLETE = 3
 LLM_CHECK_PROMPT = "Reply with the single word: ready"
+_EVIDENCE_TEXT = {
+    "machine": "machine (a machine source reports it)",
+    "verified": "verified (user text, confirmed by a machine report nearby)",
+    "unverified": "unverified (user text only, no machine report nearby; escalated to a human)",
+}
 LLM_CHECK_MAX_TOKENS = 32
 
 
@@ -96,6 +113,36 @@ def build_parser() -> argparse.ArgumentParser:
             "2 usage or settings, 3 completed but some records still fail."
         ),
         allow_abbrev=False,
+    )
+
+    triage = commands.add_parser(
+        "triage",
+        help="suggest priority and procedure for pending incidents",
+        description=(
+            "Triage pending incidents, oldest first: choose a procedure pack, find candidate "
+            "procedures and ask the local model to pick one. Priority comes from fixed rules, "
+            "also for escalated incidents. Each result is saved on its own, so a stopped run "
+            "continues where it left off. The summary is made of signal titles (masked); "
+            "signal bodies are never printed. An urgent priority that comes only from user "
+            "text needs a machine report (app log or status page) nearby; without one it "
+            "stays urgent and is escalated as unverified. An incident whose model request "
+            "fails on its own (timeout, HTTP 400/413, invalid response) is skipped and stays "
+            "pending; server-wide errors and 5 skips in a row stop the run. "
+            "Exit code: 0 ok (also for escalated incidents), 1 failure, 2 usage or settings, "
+            "3 completed but some incidents are still pending or were skipped."
+        ),
+        allow_abbrev=False,
+    )
+    triage.add_argument("--source-id", help="only incidents with a signal from this source")
+    triage.add_argument("--limit", type=int, help="at most this many incidents (1 or more)")
+    pack_choice = triage.add_mutually_exclusive_group()
+    pack_choice.add_argument(
+        "--pack", choices=PACK_NAMES, help="use this procedure pack for every incident"
+    )
+    pack_choice.add_argument(
+        "--ignore-source-labels",
+        action="store_true",
+        help="choose the pack by keywords and search score only (for measuring)",
     )
 
     llm = commands.add_parser("llm", help="language model server", allow_abbrev=False)
@@ -154,6 +201,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _migrate(settings)
     if args.command == "reprocess":
         return _reprocess(settings)
+    if args.command == "triage":
+        return _triage(
+            settings,
+            source_id=args.source_id,
+            limit=args.limit,
+            forced_pack=args.pack,
+            use_source_labels=not args.ignore_source_labels,
+        )
     return _ingest(settings, args.files, args.source_id)
 
 
@@ -207,6 +262,148 @@ def _runbooks_search(pack_name: str, text: str) -> int:
         print(f"{rank}. {match.runbook.id} score={match.score:.2f} {match.runbook.title}")
         print(f"   action: {match.runbook.action}")
     return 0
+
+
+def _triage(
+    settings: Settings,
+    *,
+    source_id: str | None,
+    limit: int | None,
+    forced_pack: str | None,
+    use_source_labels: bool,
+) -> int:
+    if limit is not None and not 1 <= limit <= MAX_TRIAGE_LIMIT:
+        _error(f"invalid --limit: it must be between 1 and {MAX_TRIAGE_LIMIT}")
+        return EXIT_USAGE
+    if source_id is not None:
+        try:
+            # Alımdaki kimlikle aynı kural (baştaki ve sondaki boşluk atılır).
+            source_id = RawRecord(
+                source_id=source_id, content="", received_at=datetime.now(UTC)
+            ).source_id
+        except ValidationError:
+            _error("invalid --source-id: it must be valid text of 1 to 200 characters")
+            return EXIT_USAGE
+    try:
+        llm = load_llm_settings()
+    except ValueError as exc:
+        _error(str(exc))
+        return EXIT_USAGE
+    try:
+        router = PackRouter({name: load_pack(name) for name in PACK_NAMES})
+    except (OSError, ValueError) as exc:
+        _error(f"could not load procedure packs: {exc}")
+        return EXIT_FAILURE
+    try:
+        rules = PriorityRules.load()
+    except (OSError, ValueError) as exc:
+        _error(f"could not load priority rules: {exc}")
+        return EXIT_FAILURE
+
+    counts = {"suggested": 0, "escalated": 0}
+    still_pending = 0
+    skipped: list[str] = []
+    try:
+        with _connect(settings) as conn:
+            ensure_current(conn)
+            incidents = list_pending_incidents(conn, source_id=source_id, limit=limit)
+            print(f"triaging {settings.database_label} (env: {settings.env})")
+            print(f"model: {llm.model}; pending incidents: {len(incidents)}")
+            sys.stdout.flush()
+            outcomes = triage_incidents(
+                conn,
+                incidents,
+                router,
+                llm,
+                forced_pack=forced_pack,
+                use_source_labels=use_source_labels,
+                rules=rules,
+            )
+            for number, outcome in enumerate(outcomes, start=1):
+                position = f"[{number}/{len(incidents)}]"
+                if isinstance(outcome, Skipped):
+                    skipped.append(outcome.incident.id)
+                    _print_skipped(position, outcome)
+                    continue
+                counts[outcome.result.status] += 1
+                still_pending += not outcome.saved.triage_closed
+                _print_outcome(position, outcome)
+    except SchemaOutdatedError as exc:
+        _schema_error(exc)
+        return EXIT_FAILURE
+    except psycopg.Error as exc:
+        _database_error(settings, exc)
+        _triage_stopped(counts, skipped)
+        return EXIT_FAILURE
+    except (LLMError, TriageStoppedError) as exc:
+        _error(str(exc))
+        _triage_stopped(counts, skipped)
+        return EXIT_FAILURE
+
+    print(
+        f"triage: processed={sum(counts.values())} suggested={counts['suggested']} "
+        f"escalated={counts['escalated']} skipped={len(skipped)} still_pending={still_pending}"
+    )
+    if skipped:
+        print(f"skipped incidents (still pending): {', '.join(i[:12] for i in skipped)}")
+    return EXIT_INCOMPLETE if still_pending or skipped else 0
+
+
+def _triage_stopped(counts: dict[str, int], skipped: list[str]) -> None:
+    _error(
+        f"triage stopped; results saved before the error: {sum(counts.values())}; "
+        f"skipped: {len(skipped)}; the other incidents are still pending"
+    )
+
+
+def _print_skipped(position: str, skipped: Skipped) -> None:
+    # Yalnız olay kimliği ve hata türü; istem ve sinyal metni yazdırılmaz.
+    print(
+        f"{position} incident {skipped.incident.id[:12]}: skipped ({skipped.error}); "
+        "no result saved, still pending"
+    )
+    sys.stdout.flush()
+
+
+def _print_outcome(position: str, outcome: Outcome) -> None:
+    # Sinyal gövdesi yazdırılmaz. Özet (başlıklar) maskelenmiş ve temizlenmiştir, kaçışlı yazılır.
+    result = outcome.result
+    head = f"{position} incident {outcome.incident.id[:12]}: {result.status}"
+    if result.escalation_reason:
+        head += f" ({result.escalation_reason})"
+    print(f"{head} pack={result.pack or '-'} method={result.pack_method}")
+    scores = " ".join(f"{name}={score:.2f}" for name, score in sorted(result.pack_scores.items()))
+    print(
+        f"  score/threshold: {scores}; signals: {len(result.signal_ids)} of {outcome.signal_count}"
+    )
+    if result.candidates:
+        print(f"  candidates: {', '.join(c.runbook_id for c in result.candidates)}")
+    if result.attempts:
+        duration = result.duration_seconds
+        print(
+            f"  model call: attempts={result.attempts} "
+            f"duration={'-' if duration is None else f'{duration:.2f}s'} "
+            f"tokens: prompt={result.prompt_tokens} completion={result.completion_tokens}"
+        )
+    if result.priority:
+        print(f"  priority: {result.priority} (source: {result.priority_source})")
+    else:
+        print("  priority: unknown")
+    if result.urgency_evidence:
+        print(f"  urgency evidence: {_EVIDENCE_TEXT[result.urgency_evidence]}")
+    if outcome.unprompted:
+        print(
+            f"  kind unknown and not shown to the model: {outcome.unprompted} signal(s), "
+            "each counted as at least izle"
+        )
+    # Kanıtsız acil yükseltmede de kart ve eylem gösterilir.
+    if result.suggested_action is not None:
+        print(f"  runbook: {result.runbook_id}")
+        print(f"  summary (signal titles): {_escape_unprintable(result.summary or '')}")
+        print(f"  action (runbook): {result.suggested_action}")
+    if not outcome.saved.triage_closed:
+        print("  still pending: signals changed or the flag was already closed")
+    sys.stdout.flush()
 
 
 def _escape_unprintable(text: str) -> str:

@@ -13,7 +13,7 @@ ALL = [m.name for m in available()]
 
 
 def test_known_migrations_are_in_order():
-    assert ALL == ["001_initial.sql", "002_incidents.sql"]
+    assert ALL == ["001_initial.sql", "002_incidents.sql", "003_triage_results.sql"]
 
 
 def _tables(conn: psycopg.Connection) -> set[str]:
@@ -37,7 +37,7 @@ def test_migrate_is_durable_and_leaves_the_connection_idle(empty_db, db_url, aut
         ensure_current(other)
         assert other.info.transaction_status == TransactionStatus.IDLE
         expected = {"raw_records", "signals", "quarantine", "incidents", "schema_migrations"}
-        assert expected <= _tables(other)
+        assert expected | {"triage_results"} <= _tables(other)
 
 
 def test_second_migrate_does_nothing(db):

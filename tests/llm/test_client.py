@@ -80,6 +80,27 @@ def test_request_and_result():
     assert "gizli" not in repr(result)
 
 
+def test_response_format_is_sent_only_when_given():
+    seen = []
+
+    def handler(request):
+        seen.append(json.loads(request.content))
+        return httpx.Response(200, json=body())
+
+    shape = {"type": "json_object"}
+    complete(
+        SETTINGS,
+        PROMPT,
+        max_tokens=7,
+        response_format=shape,
+        transport=httpx.MockTransport(handler),
+    )
+    call(handler)
+
+    assert seen[0]["response_format"] == shape
+    assert "response_format" not in seen[1]
+
+
 @pytest.mark.parametrize(
     ("raised", "expected"),
     [

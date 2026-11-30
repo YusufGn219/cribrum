@@ -6,6 +6,17 @@ notice = "Örnek / sentetik prosedür: hayali bir SaaS ekibi için yazıldı, ge
 # en düşük puanı 2.17. Aralık dar; madde ya da bölücü değişirse yeniden ölçülür.
 min_score = 2.1
 
+# Olayın bu pakete ait olduğunu belirleyen alanlar (aramaya girmez).
+# Kaynaklar depodaki sentetik sinyallerinkidir. `synthetic-issue_tracker` bilerek yok:
+# içeriği karışık (e-Arşiv, fatura, ödeme).
+source_ids = ["synthetic-app_log", "synthetic-status_page", "synthetic-support_form"]
+# Yalnız ayırt edici kelimeler: ödeme, SMS, giriş, oturum, hata, API gibi ortak kelimeler
+# eklenmez. "sunucu" ve "https" de yok (2026-11-30: gerçek e-fatura kayıtlarında geçiyor).
+keywords = [
+    "veritaban*", "database", "postgres*", "disk*", "sertifika*", "ssl", "tls", "worker*",
+    "kuyru*", "deploy*",
+]
+
 [[runbook]]
 id = "SAAS-01"
 title = "Ödeme sağlayıcısı kesintisi"

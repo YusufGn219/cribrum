@@ -6,6 +6,15 @@ notice = "Örnek / sentetik destek kaydı: resmî süreç bilgisi değildir."
 # en düşük puanı 2.81. Madde ya da bölücü değişirse yeniden ölçülür.
 min_score = 2.5
 
+# Olayın bu pakete ait olduğunu belirleyen alanlar (aramaya girmez).
+# Gerçek veri deposunun kaynak kimliği; `ingest --source-id` bu değerle verilmelidir.
+source_ids = ["github:furkankadioglu/efatura"]
+# Yalnız ayırt edici kelimeler: ödeme, SMS, imza, taslak, token gibi ortak kelimeler eklenmez.
+keywords = [
+    "fatura*", "efatura*", "e fatura*", "earsiv*", "e arsiv*", "gib", "ettn", "mükellef*",
+    "vergi*", "invoice*", "createdraftinvoice*", "dispatch*", "clientip*",
+]
+
 [[runbook]]
 id = "EF-01"
 title = "SMS onayı ve imzalama sorunu"

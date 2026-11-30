@@ -97,7 +97,8 @@ def test_existing_001_data_survives_002(empty_db, monkeypatch):
     tables = [("raw_records", "raw_id"), ("signals", "id"), ("quarantine", "raw_id")]
     before = {table: _snapshot(empty_db, table, key) for table, key in tables}
 
-    monkeypatch.setattr(migrations_module, "available", lambda: every)
+    up_to_002 = [m for m in every if m.version <= 2]
+    monkeypatch.setattr(migrations_module, "available", lambda: up_to_002)
     assert migrate(empty_db) == ["002_incidents.sql"]
     ensure_current(empty_db)
     assert empty_db.info.transaction_status == TransactionStatus.IDLE

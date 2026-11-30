@@ -14,6 +14,7 @@ from __future__ import annotations
 import re
 import time
 import unicodedata
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 
 import httpx
@@ -87,10 +88,12 @@ def complete(
     prompt: str,
     *,
     max_tokens: int,
+    response_format: Mapping[str, object] | None = None,
     transport: httpx.BaseTransport | None = None,
 ) -> Completion:
     """Tek istemi gönderir; tam bir yanıt alınamazsa `LLMError` alt sınıfı fırlatır.
 
+    `response_format` verilirse isteğe aynen eklenir (yapılandırılmış çıktı).
     `transport` yalnız testler içindir.
     """
     url = f"{settings.base_url}/chat/completions"
@@ -102,6 +105,8 @@ def complete(
         # Qwen3.5 "düşünme" metni bağlamı (4096) tüketir ve yanıta karışır.
         "chat_template_kwargs": {"enable_thinking": False},
     }
+    if response_format is not None:
+        payload["response_format"] = dict(response_format)
 
     started = time.perf_counter()
     response = _post(settings, url, payload, transport)

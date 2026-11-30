@@ -1,4 +1,4 @@
-"""Ham kayıt, sinyal, karantina ve olay okuma/yazma.
+"""Ham kayıt, sinyal, karantina, olay ve triyaj sonucu okuma/yazma.
 
 - Ham kayıt `ON CONFLICT DO NOTHING` ile yazılır: aynı kimlik ikinci kez gelirse
   hiçbir şey değişmez, çağırana "tekrar" bilgisi döner. İlk geliş zamanı korunur.
@@ -13,13 +13,26 @@
   kayıt karantinaya da yazılamazdı.
 - Karantina satırı silinmez: sonradan çevrilen kaydın `resolved_at` alanı doldurulur.
   `resolved_at IS NULL` olanlar çözülmemiştir.
+
+Triyaj (`list_pending_incidents` -> `load_incident_signals` -> `find_corroborated_elsewhere`
+-> model -> `save_triage_result`):
+- Okumalar kendi kısa işlemini açıp kapatır: model çağrısı sırasında veritabanında açık
+  işlem ve kilit kalmaz.
+- `save_triage_result`, yukarıdaki "commit etmez" kuralının istisnasıdır: kendi işlemini
+  açar ve commit eder. Gruplama kilidini alır, sonucu yazar ve olayın sinyalleri model
+  öncesi okunanla birebir aynıysa `needs_triage` bayrağını kapatır. Arada sinyal
+  eklenmiş, çıkmış ya da değişmişse sonuç yine yazılır ama bayrak açık kalır.
+- Metin alanlarında (`summary`, `suggested_action`, `runbook_id`, `cited_signal_ids`)
+  saklanamayan karakterler görünür kaçış dizisine çevrilir.
+- Bağlantının yalıtım düzeyi Postgres varsayılanı (READ COMMITTED) olmalıdır.
 """
 
 from __future__ import annotations
 
-from collections.abc import Sequence
-from dataclasses import dataclass
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
 from datetime import datetime
+from typing import Literal
 
 import psycopg
 from psycopg.pq import TransactionStatus
@@ -27,7 +40,15 @@ from psycopg.rows import class_row
 from psycopg.types.json import Jsonb
 
 from cribrum.core.adapter import Rejected
+from cribrum.core.entities import UNKNOWN as UNKNOWN_ENTITY
+from cribrum.core.evidence import (
+    EVIDENCE_KINDS,
+    EVIDENCE_WINDOW,
+    MACHINE_SOURCE_TYPES,
+    UrgencyEvidence,
+)
 from cribrum.core.grouping import IncidentRow, SignalPoint
+from cribrum.core.priority import Priority, PrioritySource
 from cribrum.core.schema import RawRecord, Signal
 
 
@@ -260,6 +281,260 @@ def delete_incidents(conn: psycopg.Connection, incident_ids: Sequence[str]) -> N
     """Artık oluşmayan olayları siler (türetilmiş veri; sinyaller kalır)."""
     if incident_ids:
         conn.execute("DELETE FROM incidents WHERE id = ANY(%s)", (list(incident_ids),))
+
+
+# Gruplama koşusunun advisory lock kimliği (`cribrum.grouping.run._LOCK_ID` ile aynı;
+# eşitliği testle denetlenir). Sonuç yazılırken yarım bir gruplama olmasın diye alınır.
+GROUPING_LOCK_ID = 0x0C81B1
+# Sonuç yazarken bir kilit en çok bu kadar beklenir (yalnız o işlem için).
+TRIAGE_LOCK_TIMEOUT_MS = 30_000
+
+TriageStatus = Literal["suggested", "escalated"]
+# `unverified_urgent`: öneri geçerli, ama acil yalnız kullanıcı yazısından geliyor ve makine
+# kaynağında kanıt yok. Kart ve eylem saklanır.
+EscalationReason = Literal[
+    "no_procedure",
+    "ambiguous_pack",
+    "invalid_output",
+    "unknown_runbook",
+    "unknown_signal",
+    "unverified_urgent",
+]
+PackMethod = Literal["source", "keywords", "forced", "ambiguous", "none"]
+
+
+@dataclass(frozen=True)
+class PendingIncident:
+    """Triyaj bekleyen olay."""
+
+    id: str
+    first_at: datetime
+    last_at: datetime
+    signal_count: int
+    entities: tuple[str, ...]
+    source_types: tuple[str, ...]
+    kinds: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class IncidentSignal:
+    """Bir olayın sinyalinin triyaja giren alanları."""
+
+    id: str
+    source_id: str
+    source_type: str
+    kind: str
+    entity: str
+    # `occurred_at`, yoksa `received_at` (gruplamadaki zaman).
+    time: datetime
+    title: str
+    # Güvenilmez serbest metin: talimat değil, veridir.
+    body: str = field(repr=False)
+
+
+@dataclass(frozen=True)
+class Candidate:
+    runbook_id: str
+    score: float
+
+
+@dataclass(frozen=True, kw_only=True)
+class TriageResult:
+    """`triage_results` satırı (`id` ve `created_at` hariç). Tutarlılığı veritabanı zorlar."""
+
+    incident_id: str
+    signal_ids: tuple[str, ...]
+    status: TriageStatus
+    pack_method: PackMethod
+    attempts: int
+    escalation_reason: EscalationReason | None = None
+    cited_signal_ids: tuple[str, ...] = ()
+    pack: str | None = None
+    pack_scores: Mapping[str, float] = field(default_factory=dict)
+    candidates: tuple[Candidate, ...] = ()
+    runbook_id: str | None = None
+    priority: Priority | None = None
+    priority_source: PrioritySource | None = None
+    # Yalnız öncelik acilken dolu (`core.evidence`).
+    urgency_evidence: UrgencyEvidence | None = None
+    summary: str | None = field(default=None, repr=False)
+    suggested_action: str | None = field(default=None, repr=False)
+    model: str | None = None
+    duration_seconds: float | None = None
+    prompt_tokens: int | None = None
+    completion_tokens: int | None = None
+
+
+@dataclass(frozen=True)
+class SavedTriage:
+    result_id: int
+    # `False`: olayın bayrağı bu çağrıyla kapanmadı (sinyaller değişmiş, olay artık yok
+    # ya da bayrak zaten kapalı). Sonuç her durumda yazılmıştır.
+    triage_closed: bool
+
+
+def list_pending_incidents(
+    conn: psycopg.Connection, *, source_id: str | None = None, limit: int | None = None
+) -> list[PendingIncident]:
+    """`needs_triage` olaylar, `(first_at, id)` sırasıyla (en eski önce).
+
+    `source_id` verilirse o kaynaktan en az bir sinyali olan olaylar döner.
+    """
+    if limit is not None and limit < 1:
+        raise ValueError("limit must be at least 1")
+    with conn.transaction():
+        rows = conn.execute(
+            """
+            SELECT i.id, i.first_at, i.last_at, i.signal_count, i.entities, i.source_types,
+                   i.kinds
+            FROM incidents i
+            WHERE i.needs_triage
+              AND (%(source_id)s::text IS NULL OR EXISTS (
+                  SELECT 1 FROM signals s
+                  WHERE s.incident_id = i.id AND s.source_id = %(source_id)s
+              ))
+            ORDER BY i.first_at, i.id
+            LIMIT %(limit)s::bigint
+            """,
+            {"source_id": source_id, "limit": limit},
+        ).fetchall()
+    return [PendingIncident(*row[:4], tuple(row[4]), tuple(row[5]), tuple(row[6])) for row in rows]
+
+
+def load_incident_signals(conn: psycopg.Connection, incident_id: str) -> list[IncidentSignal]:
+    """Olayın tüm sinyalleri, `(zaman, kimlik)` sırasıyla; olay artık yoksa boş liste."""
+    with conn.transaction(), conn.cursor(row_factory=class_row(IncidentSignal)) as cursor:
+        return cursor.execute(
+            """
+            SELECT id, source_id, source_type, kind, entity,
+                   COALESCE(occurred_at, received_at) AS time, title, body
+            FROM signals
+            WHERE incident_id = %s
+            ORDER BY COALESCE(occurred_at, received_at), id
+            """,
+            (incident_id,),
+        ).fetchall()
+
+
+def find_corroborated_elsewhere(
+    conn: psycopg.Connection, incident_id: str, signals: Sequence[IncidentSignal]
+) -> set[str]:
+    """Başka olayda (ya da henüz gruplanmamış) kanıtı olan sinyallerin kimlikleri.
+
+    Kanıt: aynı varlıkta (`unknown` değil), sinyalin zamanına `EVIDENCE_WINDOW` içinde bir
+    makine kaynağının hata ya da kesinti bildirmesi (`core.evidence`). Hangi sinyallerin
+    sorulacağına (kullanıcı yazısı olanlar) çağıran karar verir. Kendi kısa işlemini açar.
+    """
+    asked = [s for s in signals if s.entity != UNKNOWN_ENTITY]
+    if not asked:
+        return set()
+    with conn.transaction():
+        rows = conn.execute(
+            """
+            SELECT u.id
+            FROM unnest(%(ids)s::text[], %(entities)s::text[], %(times)s::timestamptz[])
+                 AS u (id, entity, at)
+            WHERE EXISTS (
+                SELECT 1 FROM signals s
+                WHERE s.entity = u.entity
+                  AND s.source_type = ANY(%(source_types)s)
+                  AND s.kind = ANY(%(kinds)s)
+                  AND s.incident_id IS DISTINCT FROM %(incident_id)s
+                  AND COALESCE(s.occurred_at, s.received_at)
+                      BETWEEN u.at - %(window)s AND u.at + %(window)s
+            )
+            """,
+            {
+                "ids": [s.id for s in asked],
+                "entities": [s.entity for s in asked],
+                "times": [s.time for s in asked],
+                "source_types": sorted(MACHINE_SOURCE_TYPES),
+                "kinds": sorted(EVIDENCE_KINDS),
+                "incident_id": incident_id,
+                "window": EVIDENCE_WINDOW,
+            },
+        ).fetchall()
+    return {row[0] for row in rows}
+
+
+def _optional_storable(text: str | None) -> str | None:
+    return None if text is None else _storable(text)
+
+
+def _triage_values(result: TriageResult) -> dict[str, object]:
+    return {
+        "incident_id": result.incident_id,
+        "signal_ids": list(result.signal_ids),
+        "cited_signal_ids": [_storable(s) for s in result.cited_signal_ids],
+        "status": result.status,
+        "escalation_reason": result.escalation_reason,
+        "pack": result.pack,
+        "pack_method": result.pack_method,
+        "pack_scores": Jsonb(dict(result.pack_scores)),
+        "candidates": Jsonb(
+            [{"runbook_id": c.runbook_id, "score": c.score} for c in result.candidates]
+        ),
+        "runbook_id": _optional_storable(result.runbook_id),
+        "priority": result.priority,
+        "priority_source": result.priority_source,
+        "urgency_evidence": result.urgency_evidence,
+        "summary": _optional_storable(result.summary),
+        "suggested_action": _optional_storable(result.suggested_action),
+        "model": result.model,
+        "attempts": result.attempts,
+        "duration_seconds": result.duration_seconds,
+        "prompt_tokens": result.prompt_tokens,
+        "completion_tokens": result.completion_tokens,
+    }
+
+
+def save_triage_result(
+    conn: psycopg.Connection, result: TriageResult, seen: Sequence[IncidentSignal]
+) -> SavedTriage:
+    """Sonucu yazar, koşul sağlanıyorsa aynı işlemde bayrağı kapatır ve commit eder.
+
+    `seen`: model çağrısından önce `load_incident_signals`'ın döndürdüğü listenin TAMAMI
+    (modele yalnız bir kısmı verilmiş olsa da).
+    """
+    # Açık işlem içinde `transaction()` yalnız savepoint olur: sonuç commit edilmeden kalır.
+    if conn.info.transaction_status != TransactionStatus.IDLE:
+        raise RuntimeError(
+            "save_triage_result() needs an idle connection; commit or roll back first"
+        )
+    if not set(result.signal_ids) <= {signal.id for signal in seen}:
+        raise ValueError("result.signal_ids must be a subset of the signals that were read")
+
+    with conn.transaction():
+        conn.execute("SELECT set_config('lock_timeout', %s, true)", (str(TRIAGE_LOCK_TIMEOUT_MS),))
+        # Kilit, sinyaller okunmadan önce alınır: süren gruplama bitmiş olur.
+        conn.execute("SELECT pg_advisory_xact_lock(%s)", (GROUPING_LOCK_ID,))
+        row = conn.execute(
+            """
+            INSERT INTO triage_results (
+                incident_id, signal_ids, cited_signal_ids, status, escalation_reason, pack,
+                pack_method, pack_scores, candidates, runbook_id, priority, priority_source,
+                urgency_evidence, summary, suggested_action, model, attempts, duration_seconds,
+                prompt_tokens, completion_tokens
+            ) VALUES (
+                %(incident_id)s, %(signal_ids)s, %(cited_signal_ids)s, %(status)s,
+                %(escalation_reason)s, %(pack)s, %(pack_method)s, %(pack_scores)s,
+                %(candidates)s, %(runbook_id)s, %(priority)s, %(priority_source)s,
+                %(urgency_evidence)s, %(summary)s, %(suggested_action)s, %(model)s,
+                %(attempts)s, %(duration_seconds)s, %(prompt_tokens)s, %(completion_tokens)s
+            )
+            RETURNING id
+            """,
+            _triage_values(result),
+        ).fetchone()
+        assert row is not None
+        closed = False
+        if set(load_incident_signals(conn, result.incident_id)) == set(seen):
+            cursor = conn.execute(
+                "UPDATE incidents SET needs_triage = false WHERE id = %s AND needs_triage",
+                (result.incident_id,),
+            )
+            closed = cursor.rowcount == 1
+    return SavedTriage(result_id=row[0], triage_closed=closed)
 
 
 @dataclass(frozen=True)

@@ -1,0 +1,23 @@
+# Öncelik ifade tabanı: metinde geçen ifade olayın önceliğini en az bu düzeye çıkarır.
+# Yalnız yükseltir; kaynağın maintenance ya da info dediği sinyale uygulanmaz.
+# Eşleştirme büyük/küçük harf, aksan ve ı/i farkını yok sayar, kelime başında aranır;
+# sonu `*` olan ifade ek alabilir. Olumsuzluk anlaşılmaz ("disk full değil" de eşleşir).
+# Liste bilerek küçüktür.
+
+acil = [
+    "disk dolu",
+    "disk doldu",
+    "disk dolmuş*",
+    "disk full",
+    "no space left",
+    "certificate expired",
+    "certificate has expired",
+    "sertifikanın süresi doldu",
+    "sertifikanın süresi dolmuş*",
+    "sertifikasının süresi doldu",
+    "sertifikasının süresi dolmuş*",
+]
+mudahale = [
+    "başarısız*",
+    "failed",
+]
