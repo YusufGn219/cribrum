@@ -1,0 +1,67 @@
+# ÖRNEK / SENTETİK VERİ. Bir e-fatura / e-arşiv entegrasyon kütüphanesinin destek kayıtlarına
+# örnek olarak elle yazıldı; resmî süreç bilgisi değildir. Kimlikler kalıcıdır.
+
+notice = "Örnek / sentetik destek kaydı: resmî süreç bilgisi değildir."
+# Eşik (2026-11-30): elle yazılmış sorgularda ilgisizlerin en yüksek puanı 2.26, doğru maddenin
+# en düşük puanı 2.81. Madde ya da bölücü değişirse yeniden ölçülür.
+min_score = 2.5
+
+[[runbook]]
+id = "EF-01"
+title = "SMS onayı ve imzalama sorunu"
+symptoms = [
+    "SMS doğrulama kodu gelmiyor veya kod kabul edilmiyor",
+    "Fatura imzalanamıyor, onaylama adımında hata alınıyor",
+    "Belge taslakta kalıyor, imza tamamlanmıyor",
+]
+action = "Hangi adımda hata alındığını ve dönen mesajı (kişisel veriyi maskeleyerek) kaydet. İşlem kimliğinin aynı oturumdan geldiğini ve belgenin güncel durumunu kontrol et."
+
+[[runbook]]
+id = "EF-02"
+title = "Fatura oluşturma hatası"
+symptoms = [
+    "Taslak fatura oluşturulamıyor, create çağrısı hata döndürüyor",
+    "Zorunlu alan eksik veya geçersiz değer mesajı",
+    "Tutar, vergi, tarih biçimi ya da alıcı bilgisi reddediliyor",
+]
+action = "Gönderilen veriyi çalışan en küçük örnekle karşılaştır. Alan adlarını, tipleri, tarih ve tutar biçimini, kütüphane sürümünü kontrol et."
+
+[[runbook]]
+id = "EF-03"
+title = "Oturum açma ve clientIP hatası"
+symptoms = [
+    "Token alınamıyor, giriş başarısız, kullanıcı kodu veya şifre reddediliyor",
+    "clientIP hatası, oturum geçersiz ya da süresi dolmuş mesajı",
+    "Çıkış yapılmadığı için yeni oturum açılamıyor",
+]
+action = "Test ve canlı ortam ayarının karışmadığını kontrol et. Yeni token al, isteklerin aynı IP adresinden çıktığına bak, iş bitince oturumu kapat."
+
+[[runbook]]
+id = "EF-04"
+title = "Uç nokta veya dispatch değişikliği"
+symptoms = [
+    "Önceden çalışan istek artık hata veriyor, servis adresi değişmiş olabilir",
+    "dispatch komutu veya sayfa adı tanınmıyor, endpoint 404 dönüyor",
+    "Yanıt biçimi değişti, beklenen alan gelmiyor",
+]
+action = "Ham yanıtı kaydet ve önceki çalışan örnekle karşılaştır. Kütüphanenin son sürümünü ve açık issue kayıtlarını kontrol et; fark doğrulanırsa komut adını güncelle."
+
+[[runbook]]
+id = "EF-05"
+title = "Belge sorgulama ve listeleme"
+symptoms = [
+    "Kesilen faturalar listelenemiyor, sorgu boş sonuç dönüyor",
+    "Tarih aralığıyla belge arama, UUID ile fatura bulma",
+    "Faturanın PDF veya HTML çıktısı indirilemiyor",
+]
+action = "Sorgu tarih aralığını, belge kimliğini ve belgenin onay durumunu kontrol et. Aynı ortam ve hesapla sorgulandığını doğrula."
+
+[[runbook]]
+id = "EF-06"
+title = "Kullanım sorusu (nasıl yapılır)"
+symptoms = [
+    "Bu işlem kütüphaneyle nasıl yapılır, örnek kod var mı",
+    "Kurulum, yapılandırma veya parametre anlamı soruluyor",
+    "Bir özelliğin desteklenip desteklenmediği öğrenilmek isteniyor",
+]
+action = "Dokümandaki ilgili örneği göster. Örnek yoksa küçük bir kod parçası hazırla; özellik desteklenmiyorsa bunu açıkça yaz ve istek olarak kaydet."

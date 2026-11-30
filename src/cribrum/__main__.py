@@ -7,6 +7,9 @@
   gruplar.
 - `cribrum llm check`: LLM sunucusuna kısa, sabit bir istem gönderir. Veritabanı gerekmez;
   yalnız LLM ayarları okunur. Çıkış: 0 başarılı, 1 hata, 2 geçersiz kullanım ya da ayar.
+- `cribrum runbooks search --pack <paket> "<metin>"`: paketin prosedürlerinde arar. Veritabanı,
+  LLM ve ayar gerektirmez. "Prosedür yok" da başarılı sonuçtur (0). Çıkış: 0 başarılı,
+  1 prosedür dosyası okunamadı, 2 geçersiz kullanım.
 
 Çıkış kodu:
 - 0 başarılı.
@@ -35,6 +38,7 @@ from pydantic import ValidationError
 from cribrum import __version__
 from cribrum.adapters import default_adapters
 from cribrum.config import Settings, load_llm_settings, load_settings
+from cribrum.core.runbooks import RunbookError, RunbookIndex
 from cribrum.core.schema import RawRecord
 from cribrum.grouping import group_signals
 from cribrum.ingest import (
@@ -46,6 +50,7 @@ from cribrum.ingest import (
     reprocess_records,
 )
 from cribrum.llm import LLMError, complete
+from cribrum.packs import PACK_NAMES, load_pack
 from cribrum.store import SchemaOutdatedError, ensure_current, migrate
 
 CONNECT_TIMEOUT_SECONDS = 10
@@ -108,6 +113,22 @@ def build_parser() -> argparse.ArgumentParser:
         ),
         allow_abbrev=False,
     )
+
+    runbooks = commands.add_parser("runbooks", help="procedures of a pack", allow_abbrev=False)
+    runbooks_commands = runbooks.add_subparsers(dest="runbooks_command", required=True)
+    search = runbooks_commands.add_parser(
+        "search",
+        help="find procedures matching a text",
+        description=(
+            "Keyword search (BM25) in the sample procedures of a pack: at most 3 candidates with "
+            "scores, or 'no procedure' when none reaches the pack's threshold. "
+            "No database or model is needed. "
+            "Exit code: 0 ok (also for 'no procedure'), 1 failure, 2 usage."
+        ),
+        allow_abbrev=False,
+    )
+    search.add_argument("--pack", required=True, choices=PACK_NAMES, help="procedure pack")
+    search.add_argument("text", metavar="TEXT", help="text to search for")
     return parser
 
 
@@ -117,6 +138,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     # Veritabanı ayarlarından önce: bu komut veritabanı gerektirmez.
     if args.command == "llm":
         return _llm_check()
+    if args.command == "runbooks":
+        return _runbooks_search(args.pack, args.text)
     try:
         settings = load_settings()
         label = settings.database_label
@@ -156,6 +179,33 @@ def _llm_check() -> int:
     print(
         f"tokens: prompt={result.prompt_tokens} completion={result.completion_tokens}",
     )
+    return 0
+
+
+def _runbooks_search(pack_name: str, text: str) -> int:
+    if not text.strip():
+        _error("TEXT must not be empty")
+        return EXIT_USAGE
+    try:
+        pack = load_pack(pack_name)
+    except (OSError, RunbookError) as exc:
+        _error(f"could not load pack {pack_name}: {exc}")
+        return EXIT_FAILURE
+
+    result = RunbookIndex(pack).search(text)
+    # Aranan metin yazdırılmaz: kişisel veri taşıyabilir.
+    print(f"pack: {pack_name}")
+    print(f"note: {pack.notice}")
+    if result.no_procedure:
+        print(
+            f"no procedure (prosedür yok): best score {result.best_score:.2f} "
+            f"is below threshold {result.min_score:.2f}"
+        )
+        return 0
+    print(f"threshold: {result.min_score:.2f}")
+    for rank, match in enumerate(result.matches, start=1):
+        print(f"{rank}. {match.runbook.id} score={match.score:.2f} {match.runbook.title}")
+        print(f"   action: {match.runbook.action}")
     return 0
 
 

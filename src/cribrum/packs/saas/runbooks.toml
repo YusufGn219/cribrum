@@ -1,0 +1,107 @@
+# ÖRNEK / SENTETİK VERİ. Hayali küçük bir SaaS ekibi için elle yazıldı; gerçek bir
+# kurumun prosedürü değildir. Kimlikler kalıcıdır: silinen kimlik yeniden kullanılmaz.
+
+notice = "Örnek / sentetik prosedür: hayali bir SaaS ekibi için yazıldı, gerçek bir kurumun prosedürü değildir."
+# Eşik (2026-11-30): elle yazılmış sorgularda ilgisizlerin en yüksek puanı 1.99, doğru maddenin
+# en düşük puanı 2.17. Aralık dar; madde ya da bölücü değişirse yeniden ölçülür.
+min_score = 2.1
+
+[[runbook]]
+id = "SAAS-01"
+title = "Ödeme sağlayıcısı kesintisi"
+symptoms = [
+    "Ödemeler başarısız oluyor, kart çekimi yapılamıyor",
+    "Ödeme sağlayıcısından zaman aşımı veya 5xx yanıtı geliyor",
+    "Sipariş tamamlanamıyor, tahsilat beklemede kalıyor",
+]
+action = "Sağlayıcının durum sayfasını ve hata oranını kontrol et. Ödeme denemelerini tekrar kuyruğuna al, çift çekim olmadığını doğrula, kullanıcıya duyuru yayınla."
+
+[[runbook]]
+id = "SAAS-02"
+title = "Veritabanı bağlantı hatası"
+symptoms = [
+    "Uygulama veritabanına bağlanamıyor, bağlantı reddediliyor",
+    "Bağlantı havuzu tükendi, sorgular zaman aşımına uğruyor",
+    "Too many connections veya connection refused hatası",
+]
+action = "Veritabanı sunucusunun ayakta olduğunu ve açık bağlantı sayısını kontrol et. Uzun süren sorguları bul, havuz sınırını ve son değişiklikleri incele."
+
+[[runbook]]
+id = "SAAS-03"
+title = "TLS sertifikasının süresi dolması"
+symptoms = [
+    "Tarayıcı güvenli olmayan bağlantı uyarısı veriyor",
+    "SSL el sıkışması başarısız, certificate expired hatası",
+    "HTTPS istekleri sertifika yüzünden reddediliyor",
+]
+action = "Sertifikanın bitiş tarihini ve zincirini kontrol et. Sertifikayı yenile, sunucuya yükleyip servisi yeniden yükle, otomatik yenileme işinin neden çalışmadığını incele."
+
+[[runbook]]
+id = "SAAS-04"
+title = "Sunucuda disk dolması"
+symptoms = [
+    "Diskte boş alan kalmadı, no space left on device hatası",
+    "Dosya yazılamıyor, yedek veya log kaydı yarıda kalıyor",
+    "Disk kullanım alarmı tetiklendi",
+]
+action = "En çok yer kaplayan dizinleri bul. Logları döndür ve arşivle, veriyi silmeden önce taşı; gerekirse diski büyüt."
+
+[[runbook]]
+id = "SAAS-05"
+title = "Arka plan iş kuyruğunda birikme"
+symptoms = [
+    "Kuyrukta bekleyen iş sayısı sürekli artıyor",
+    "Arka plan işleri gecikiyor, işçiler (worker) yetişemiyor",
+    "Aynı iş tekrar tekrar başarısız olup kuyruğa dönüyor",
+]
+action = "İşçilerin çalıştığını ve hata loglarını kontrol et. Tıkayan işi ayır, işçi sayısını artır, birikmenin eridiğini izle."
+
+[[runbook]]
+id = "SAAS-06"
+title = "Üçüncü taraf API kesintisi"
+symptoms = [
+    "Dış servis veya entegrasyon yanıt vermiyor",
+    "Harici API çağrılarında 502, 503 hatası ya da zaman aşımı",
+    "İstek sınırı aşıldı, rate limit 429 yanıtı",
+]
+action = "Dış servisin durum sayfasını ve son hata oranını kontrol et. Yeniden deneme ve devre kesici ayarlarını incele, etkilenen özelliği geçici olarak kapat."
+
+[[runbook]]
+id = "SAAS-07"
+title = "Kullanıcı giriş sorunları"
+symptoms = [
+    "Kullanıcılar hesaplarına giriş yapamıyor, oturum açılamıyor",
+    "Şifre hatalı diyor veya şifre sıfırlama bağlantısı çalışmıyor",
+    "Oturum sürekli düşüyor, login sonrası 401 hatası",
+]
+action = "Sorunun tek kullanıcıda mı herkeste mi olduğunu ayır. Kimlik doğrulama servisinin loglarını, oturum deposunu ve sunucu saatini kontrol et."
+
+[[runbook]]
+id = "SAAS-08"
+title = "Bildirim gönderilememesi"
+symptoms = [
+    "E-posta, SMS veya anlık bildirim kullanıcıya ulaşmıyor",
+    "Doğrulama kodu ya da bilgilendirme mesajı gelmiyor",
+    "Gönderimler gecikiyor veya spam klasörüne düşüyor",
+]
+action = "Gönderim servisinin yanıtlarını ve geri dönen (bounce) kayıtlarını kontrol et. Gönderim kuyruğuna ve kotaya bak, başarısız iletileri yeniden gönder."
+
+[[runbook]]
+id = "SAAS-09"
+title = "Kullanıcı şikâyetinin karşılanması"
+symptoms = [
+    "Müşteri memnun değil, şikâyet veya iade talebi iletti",
+    "Destek formundan olumsuz geri bildirim geldi",
+    "Kullanıcı yanlış ücret alındığını veya yanıt alamadığını yazıyor",
+]
+action = "Talebin alındığını bildir ve kaydı aç. Hesap geçmişini incele, ilgili teknik olayla ilişkilendir, sorumlusunu belirleyip sonucu kullanıcıya yaz."
+
+[[runbook]]
+id = "SAAS-10"
+title = "Yeni sürüm sonrası hata artışı"
+symptoms = [
+    "Deploy veya güncellemeden sonra hatalar arttı",
+    "Yayından hemen sonra sayfa açılmıyor, 500 hatası dönüyor",
+    "Önceki sürümde çalışan özellik bozuldu",
+]
+action = "Hata artışının başladığı anı yayın zamanıyla karşılaştır. Gerekirse önceki sürüme dön, değişiklik listesini ve göçleri incele."
