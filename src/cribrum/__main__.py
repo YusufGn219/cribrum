@@ -5,6 +5,8 @@
 - `cribrum ingest <dosya...> --source-id <kimlik>`: dosyaları yükler, sonra gruplar.
 - `cribrum reprocess`: karantinayı ve eski adaptör sürümü sinyallerini yeniden işler, sonra
   gruplar.
+- `cribrum llm check`: LLM sunucusuna kısa, sabit bir istem gönderir. Veritabanı gerekmez;
+  yalnız LLM ayarları okunur. Çıkış: 0 başarılı, 1 hata, 2 geçersiz kullanım ya da ayar.
 
 Çıkış kodu:
 - 0 başarılı.
@@ -32,7 +34,7 @@ from pydantic import ValidationError
 
 from cribrum import __version__
 from cribrum.adapters import default_adapters
-from cribrum.config import Settings, load_settings
+from cribrum.config import Settings, load_llm_settings, load_settings
 from cribrum.core.schema import RawRecord
 from cribrum.grouping import group_signals
 from cribrum.ingest import (
@@ -43,12 +45,15 @@ from cribrum.ingest import (
     ingest_file,
     reprocess_records,
 )
+from cribrum.llm import LLMError, complete
 from cribrum.store import SchemaOutdatedError, ensure_current, migrate
 
 CONNECT_TIMEOUT_SECONDS = 10
 EXIT_FAILURE = 1
 EXIT_USAGE = 2
 EXIT_INCOMPLETE = 3
+LLM_CHECK_PROMPT = "Reply with the single word: ready"
+LLM_CHECK_MAX_TOKENS = 32
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -87,12 +92,31 @@ def build_parser() -> argparse.ArgumentParser:
         ),
         allow_abbrev=False,
     )
+
+    llm = commands.add_parser("llm", help="language model server", allow_abbrev=False)
+    llm_commands = llm.add_subparsers(dest="llm_command", required=True)
+    llm_commands.add_parser(
+        "check",
+        help="send a short prompt to the model server",
+        description=(
+            "Send a short fixed prompt and print model, answer, duration and token counts. "
+            "Control characters and newlines in the answer are printed escaped. "
+            "No database is needed. Settings: CRIBRUM_LLM_BASE_URL, CRIBRUM_LLM_MODEL, "
+            "CRIBRUM_LLM_TIMEOUT_SECONDS. The timeout applies per network operation "
+            "(connect, write, read), not to the whole request. "
+            "Exit code: 0 ok, 1 failure, 2 usage or settings."
+        ),
+        allow_abbrev=False,
+    )
     return parser
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     _tolerate_unprintable_output()
     args = build_parser().parse_args(argv)
+    # Veritabanı ayarlarından önce: bu komut veritabanı gerektirmez.
+    if args.command == "llm":
+        return _llm_check()
     try:
         settings = load_settings()
         label = settings.database_label
@@ -108,6 +132,39 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command == "reprocess":
         return _reprocess(settings)
     return _ingest(settings, args.files, args.source_id)
+
+
+def _llm_check() -> int:
+    try:
+        settings = load_llm_settings()
+    except ValueError as exc:
+        _error(str(exc))
+        return EXIT_USAGE
+
+    try:
+        result = complete(settings, LLM_CHECK_PROMPT, max_tokens=LLM_CHECK_MAX_TOKENS)
+    except LLMError as exc:
+        _error(str(exc))
+        return EXIT_FAILURE
+
+    print(f"model: {settings.model}")
+    print(f"server: {settings.base_url}")
+    # Sabit istemin yanıtı; kayıt verisi değildir.
+    print(f"answer: {_escape_unprintable(result.text.strip())}")
+    print(f"finish reason: {result.finish_reason}")
+    print(f"duration: {result.duration_seconds:.2f}s")
+    print(
+        f"tokens: prompt={result.prompt_tokens} completion={result.completion_tokens}",
+    )
+    return 0
+
+
+def _escape_unprintable(text: str) -> str:
+    """Satır sonu ve denetim karakteri terminale ham gitmez (`\\n`, `\\x1b` olarak yazılır)."""
+    return "".join(
+        char if char.isprintable() else char.encode("unicode_escape").decode("ascii")
+        for char in text
+    )
 
 
 def _migrate(settings: Settings) -> int:

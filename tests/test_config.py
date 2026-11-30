@@ -7,7 +7,9 @@ import pytest
 from cribrum.config import (
     DEV_DATABASE_URL,
     TEST_DATABASE_URL,
+    LLMSettings,
     database_name,
+    load_llm_settings,
     load_settings,
     load_test_database_url,
 )
@@ -110,6 +112,88 @@ def test_test_database_defaults_and_can_be_overridden():
 
     assert load_test_database_url({}) == TEST_DATABASE_URL
     assert load_test_database_url({"CRIBRUM_TEST_DATABASE_URL": other}) == other
+
+
+def test_llm_defaults():
+    assert load_llm_settings({}) == LLMSettings(
+        base_url="http://localhost:8000/v1",
+        model="cyankiwi/Qwen3.5-2B-AWQ-BF16-INT8",
+        timeout_seconds=60,
+    )
+
+
+def test_llm_settings_can_be_overridden():
+    settings = load_llm_settings(
+        {
+            "CRIBRUM_LLM_BASE_URL": " https://host.docker.internal:9000/v1/ ",
+            "CRIBRUM_LLM_MODEL": "org/model-1",
+            "CRIBRUM_LLM_TIMEOUT_SECONDS": "2.5",
+        }
+    )
+
+    assert settings == LLMSettings("https://host.docker.internal:9000/v1", "org/model-1", 2.5)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "",
+        "   ",
+        "localhost:8000/v1",
+        "ftp://localhost/v1",
+        "http://",
+        "http:///v1",
+        "http://localhost:abc/v1",
+        "http://localhost:99999/v1",
+        "http://local host/v1",
+        "http://[::1/v1",
+        f"http://user:{SECRET}@localhost:8000/v1",
+        f"http://localhost:8000/v1?key={SECRET}",
+        f"http://localhost:8000/v1#{SECRET}",
+        "http://a..b/v1",
+        "http://.a/v1",
+        "http://a../v1",
+        f"http://{'a' * 64}/v1",
+        f"http://ok.{'a' * 64}.test:8000/v1",
+        f"http://{'ş' * 70}.test/v1",
+        "http://xn--/v1",
+    ],
+)
+def test_invalid_llm_base_url_is_rejected_without_showing_it(url):
+    with pytest.raises(ValueError, match="Invalid CRIBRUM_LLM_BASE_URL") as error:
+        load_llm_settings({"CRIBRUM_LLM_BASE_URL": url})
+    assert SECRET not in str(error.value)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        f"http://{'a' * 63}.test/v1",
+        "http://localhost./v1",
+        "http://127.0.0.1:8000/v1",
+        "http://[::1]:8000/v1",
+        "http://şube.test/v1",
+        "http://my_host:8000/v1",
+    ],
+)
+def test_valid_llm_hosts_are_accepted(url):
+    assert load_llm_settings({"CRIBRUM_LLM_BASE_URL": url}).base_url == url
+
+
+def test_largest_llm_timeout_is_accepted():
+    assert load_llm_settings({"CRIBRUM_LLM_TIMEOUT_SECONDS": "3600"}).timeout_seconds == 3600
+
+
+@pytest.mark.parametrize("model", ["", "   ", "two words", "a\x00b"])
+def test_invalid_llm_model_is_rejected(model):
+    with pytest.raises(ValueError, match="Invalid CRIBRUM_LLM_MODEL"):
+        load_llm_settings({"CRIBRUM_LLM_MODEL": model})
+
+
+@pytest.mark.parametrize("timeout", ["", "abc", "0", "-1", "nan", "inf", "3601"])
+def test_invalid_llm_timeout_is_rejected(timeout):
+    with pytest.raises(ValueError, match="Invalid CRIBRUM_LLM_TIMEOUT_SECONDS"):
+        load_llm_settings({"CRIBRUM_LLM_TIMEOUT_SECONDS": timeout})
 
 
 @pytest.mark.parametrize("name", ["cribrum_dev", "cribrum_prod", "cribrum_testing"])

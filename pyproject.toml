@@ -12,6 +12,7 @@ license-files = ["LICENSE"]
 dependencies = [
     "pydantic>=2.7",
     "psycopg[binary]>=3.2",
+    "httpx>=0.28,<1",
 ]
 
 [project.optional-dependencies]

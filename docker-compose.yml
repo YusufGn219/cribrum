@@ -13,6 +13,9 @@
 #   - Parola ilk kurulumda volume'a işlenir; sonradan .env'i değiştirmek onu değiştirmez.
 #   - `docker compose --profile prod config` çıktısı parolayı açık gösterir; paylaşmayın.
 # `:?` bilerek kullanılmadı: değişken yokken dev profilini de bozar.
+#
+# LLM sunucusu bu dosyada değil; makinede 8000 portunda ayrıca çalışır. Konteynerin içinde
+# `localhost` konteynerin kendisidir, bu yüzden adres `host.docker.internal` verilir.
 name: cribrum
 
 services:
@@ -68,6 +71,13 @@ services:
       CRIBRUM_DATA_DIR: /app/data
       CRIBRUM_DATABASE_URL: postgresql://cribrum:cribrum@db-dev:5432/cribrum_dev
       CRIBRUM_TEST_DATABASE_URL: postgresql://cribrum:cribrum@db-dev:5432/cribrum_test
+      CRIBRUM_LLM_BASE_URL: http://host.docker.internal:8000/v1
+      # Varsayılanlar src/cribrum/config.py ile aynı olmalı.
+      CRIBRUM_LLM_MODEL: ${CRIBRUM_LLM_MODEL:-cyankiwi/Qwen3.5-2B-AWQ-BF16-INT8}
+      CRIBRUM_LLM_TIMEOUT_SECONDS: ${CRIBRUM_LLM_TIMEOUT_SECONDS:-60}
+    extra_hosts:
+      # Linux'ta ad kendiliğinden tanımlı değildir.
+      - "host.docker.internal:host-gateway"
     depends_on:
       db-dev:
         condition: service_healthy
@@ -88,6 +98,11 @@ services:
       CRIBRUM_DATA_DIR: /app/data
       CRIBRUM_DATABASE_URL: postgresql://cribrum@db-prod:5432/cribrum_prod
       PGPASSWORD: ${CRIBRUM_PROD_DB_PASSWORD:-}
+      CRIBRUM_LLM_BASE_URL: http://host.docker.internal:8000/v1
+      CRIBRUM_LLM_MODEL: ${CRIBRUM_LLM_MODEL:-cyankiwi/Qwen3.5-2B-AWQ-BF16-INT8}
+      CRIBRUM_LLM_TIMEOUT_SECONDS: ${CRIBRUM_LLM_TIMEOUT_SECONDS:-60}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     depends_on:
       db-prod:
         condition: service_healthy
