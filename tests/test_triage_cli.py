@@ -89,6 +89,9 @@ def test_triage_prints_results_without_signal_bodies(db, db_url, monkeypatch, ca
     assert (code, err) == (0, "")
     assert "pending incidents: 1\n" in out
     assert "suggested pack=saas method=source\n" in out
+    with db.transaction():
+        (result_id,) = db.execute("SELECT id FROM triage_results").fetchone()
+    assert f"suggested pack=saas method=source\n  result id: {result_id}\n" in out
     assert "priority: acil (source: phrase)\n" in out
     assert "urgency evidence: machine (a machine source reports it)\n" in out
     assert "runbook: SAAS-04\n" in out
@@ -152,9 +155,28 @@ def test_unverified_urgent_is_escalated_and_shows_the_card(db, db_url, monkeypat
     assert (code, err) == (0, "")
     assert "escalated (unverified_urgent) pack=saas" in out
     assert "priority: acil (source: phrase)\n" in out
-    assert "urgency evidence: unverified (user text only" in out
+    assert "urgency evidence: unverified (user text or a model-given kind only" in out
     assert "runbook: SAAS-04\n" in out and "action (runbook): En çok yer kaplayan" in out
     assert "triage: processed=1 suggested=0 escalated=1 skipped=0 still_pending=0\n" in out
+
+
+def test_machine_signal_urgent_only_by_model_kind_is_explained_as_unverified(
+    db, db_url, monkeypatch, capsys
+):
+    """Makine kaynağı ama acilliği yalnız modelin verdiği türden: açıklama bunu da kapsar."""
+    _use_database(monkeypatch, db_url)
+    _add(db, 1, title="kuyruk işçisi yeniden başladı")
+    _use_model(monkeypatch, {**GOOD, "kinds": {"S1": "outage"}})
+
+    code, out, err = _run(capsys, "triage")
+
+    assert (code, err) == (0, "")
+    assert "priority: acil (source: model_kind)\n" in out
+    assert (
+        "urgency evidence: unverified (user text or a model-given kind only, "
+        "no machine report nearby; escalated to a human)\n"
+    ) in out
+    assert "escalated (unverified_urgent)" in out
 
 
 def test_skipped_incident_exits_with_3_and_prints_only_its_id(db, db_url, monkeypatch, capsys):

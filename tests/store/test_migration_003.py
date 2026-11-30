@@ -279,7 +279,8 @@ def test_existing_data_survives_003(empty_db, monkeypatch):
             ).fetchall()
 
     before = snapshot()
-    monkeypatch.setattr(migrations_module, "available", lambda: every)
+    up_to_003 = [m for m in every if m.version <= 3]
+    monkeypatch.setattr(migrations_module, "available", lambda: up_to_003)
 
     assert migrate(empty_db) == ["003_triage_results.sql"]
     ensure_current(empty_db)
@@ -287,16 +288,32 @@ def test_existing_data_survives_003(empty_db, monkeypatch):
     assert _count(empty_db) == 0
 
 
-def test_documented_rollback_works_and_003_can_be_applied_again(db):
-    sql = next(m.sql for m in migrations_module.available() if m.version == 3)
+def _documented_rollback(version: int) -> list[str]:
+    sql = next(m.sql for m in migrations_module.available() if m.version == version)
     lines = sql[sql.index("--   BEGIN;") :].splitlines()
     statements = [line.removeprefix("--").strip() for line in lines]
     assert statements[-1] == "COMMIT;"
+    return statements
 
+
+def test_documented_rollback_works_and_003_can_be_applied_again(db):
     db.autocommit = True
-    for statement in statements:
-        db.execute(statement)
+    # 004'ün tablosu 003'e yabancı anahtarla bağlı: önce 004 geri alınır.
+    for version in (4, 3):
+        for statement in _documented_rollback(version):
+            db.execute(statement)
 
     assert db.execute("SELECT to_regclass('triage_results')").fetchone() == (None,)
-    assert migrate(db) == ["003_triage_results.sql"]
+    assert migrate(db) == ["003_triage_results.sql", "004_feedback.sql"]
+    ensure_current(db)
+
+
+def test_003_rollback_is_refused_while_004_is_applied(db):
+    db.autocommit = True
+    with pytest.raises(psycopg.errors.DependentObjectsStillExist):
+        for statement in _documented_rollback(3):
+            db.execute(statement)
+    db.execute("ROLLBACK")
+
+    assert db.execute("SELECT to_regclass('triage_results')").fetchone() is not None
     ensure_current(db)

@@ -1,14 +1,22 @@
-"""Kişisel veri kuralları: telefon, kimlik/vergi no, anma ve Markdown kod korunumu."""
+"""Kişisel veri kuralları: telefon, kimlik/vergi no, anma, Markdown kod korunumu, görünmez
+karakterler ve maskeleyicinin süresi."""
+
+import random
+import re
+import time
 
 import pytest
 
 from cribrum.core.privacy import (
+    _inline_code_spans,
     find_identifiers,
     mask_identifiers,
     mask_markdown,
+    strip_invisible,
     tckn_is_valid,
     vkn_is_valid,
 )
+from cribrum.triage.prompt import clean
 
 # Testlerdeki numaralar sahtedir ve `.personal-data-allowlist` dosyasında listelidir.
 
@@ -145,3 +153,79 @@ def test_decorator_like_text_in_prose_is_kept():
     assert mask_markdown("@app.route ve @fixture() kullandım") == (
         "@app.route ve @fixture() kullandım"
     )
+
+
+# --- Görünmez karakterler: önce temizlenir, sonra maskelenir ------------------
+
+# Yumuşak tire, sıfır genişlikli boşluk, kelime birleştirici, BOM, NUL ve ESC.
+INVISIBLE = ["­", "​", "⁠", "﻿", "\x00", "\x1b"]
+HIDDEN = [
+    ("Tel 0532{}123 45 67 arayın", "Tel [telefon] arayın", "123 45 67"),
+    ("Tel 05{}32 123 45 67 arayın", "Tel [telefon] arayın", "123 45 67"),
+    ("Yazan ali{}@example.com bekliyor", "Yazan [email] bekliyor", "ali"),
+    ("TC 100000{}00146 burada", "TC [kimlik-no] burada", "00146"),
+    ("vergi no 1234{}567890 burada", "vergi no [vergi-no] burada", "567890"),
+]
+
+
+def test_strip_invisible_keeps_line_breaks_and_tabs():
+    assert strip_invisible("a­b​c\x00d\x1b[31m\te\r\nf\ud800gh") == "abcd[31m\te\r\nfgh"
+
+
+@pytest.mark.parametrize("char", INVISIBLE)
+@pytest.mark.parametrize(("template", "expected", "secret"), HIDDEN)
+def test_identifier_split_by_an_invisible_character_is_masked(char, template, expected, secret):
+    text = template.format(char)
+
+    for masked in (mask_identifiers(strip_invisible(text)), mask_markdown(strip_invisible(text))):
+        assert masked == expected
+        # Sonradan temizlense de okunur hale gelmez.
+        assert secret not in clean(masked)
+
+
+@pytest.mark.parametrize(("template", "expected", "secret"), HIDDEN)
+def test_masking_before_cleaning_would_leak(template, expected, secret):
+    """Sıranın neden önemli olduğu: maske önce uygulanırsa temizlik numarayı açar."""
+    assert secret in clean(mask_identifiers(template.format("­")))
+
+
+# --- Satır içi kod: doğrusal süre, eski ifadeyle aynı aralıklar ----------------
+
+_OLD_INLINE_CODE = re.compile(r"(`+)(?!`).+?(?<!`)\1(?!`)", re.DOTALL)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "`a`",
+        "``a`",
+        "``a``b`c`",
+        "` a ``b`` c `",
+        "```",
+        "`\n`",
+        "a `` ` `` b",
+        "``x`y``",
+        "`@ali` ve `` `@veli` `` ve @can",
+    ],
+)
+def test_inline_code_spans_match_the_old_pattern(text):
+    assert _inline_code_spans(text) == [m.span() for m in _OLD_INLINE_CODE.finditer(text)]
+
+
+def test_inline_code_spans_match_the_old_pattern_on_random_text():
+    rng = random.Random(20261201)
+    for _ in range(3000):
+        text = "".join(rng.choice("``` a@\n") for _ in range(rng.randint(0, 40)))
+        assert _inline_code_spans(text) == [m.span() for m in _OLD_INLINE_CODE.finditer(text)]
+
+
+def test_long_backtick_run_does_not_stall_the_masker():
+    # Eski ifade bu girdide ikinci dereceden süre alıyordu (n=20 000'de ~20 sn). Sınır
+    # cömerttir: doğrusal yol milisaniyeler sürer. Dizi satır başında değil (kod bloğu
+    # açılışı sayılmasın) ve ardından e-posta karakteri gelmiyor: ölçülen yalnız satır içi kod.
+    n = 20_000
+    text = "x " + "`" * n + "!" * n + " @veli"
+    started = time.perf_counter()
+    masked = mask_markdown(text)
+    assert time.perf_counter() - started < 1.0
+    assert masked.endswith(" [kullanıcı]")

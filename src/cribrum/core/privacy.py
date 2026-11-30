@@ -14,6 +14,13 @@ Bulunanlar:
 
 Markdown'da (GitHub issue) kod blokları ve satır içi kod korunur: `@pytest.fixture` gibi
 ifadeler bozulmaz; yalnız kimlik bilgileri (e-posta, telefon, kimlik/vergi no) maskelenir.
+Satır içi kod aralıkları doğrusal sürede bulunur (`_inline_code_spans`); uzun ters tırnak
+dizileri maskeleyiciyi takamaz.
+
+Sıra: önce görünmez karakterler atılır (`strip_invisible`), sonra maskelenir. Tersi olursa
+yumuşak tire ya da sıfır genişlikli boşlukla bölünmüş numara maskeden kaçar ve metin sonradan
+temizlenince okunur hale gelir. Maskeleme işlevleri bunu kendileri yapmaz (`find_identifiers`
+konum döndürür); çağıran sırayı korur.
 
 Bilinen sınırlar: metin içindeki kişi adları bulunamaz; kod işareti olmadan düz metne
 yapıştırılmış kodda `@ifade` anma sanılabilir (nokta ya da parantezle devam edenler hariç).
@@ -22,6 +29,8 @@ yapıştırılmış kodda `@ifade` anma sanılabilir (nokta ya da parantezle dev
 from __future__ import annotations
 
 import re
+import unicodedata
+from bisect import bisect_right
 from dataclasses import dataclass
 
 EMAIL_MASK = "[email]"
@@ -52,7 +61,19 @@ MENTION = re.compile(
 _FENCED_CODE = re.compile(
     r"^[ ]{0,3}(`{3,}|~{3,})[^\n]*\n.*?(?:^[ ]{0,3}\1[ \t]*$|\Z)", re.MULTILINE | re.DOTALL
 )
-_INLINE_CODE = re.compile(r"(`+)(?!`).+?(?<!`)\1(?!`)", re.DOTALL)
+_BACKTICKS = re.compile(r"`+")
+
+
+def strip_invisible(text: str) -> str:
+    """Maskelemeden önce: görünmez karakterler atılır.
+
+    Atılan: biçim karakterleri (yumuşak tire, sıfır genişlikli boşluk ve birleştirici, BOM,
+    yön işaretleri), boşluk olmayan denetim karakterleri, surrogate, özel kullanım ve
+    atanmamış karakterler. Boşluk sayılan denetim karakterleri (satır sonu, sekme) kalır.
+    """
+    return "".join(
+        char for char in text if char.isspace() or not unicodedata.category(char).startswith("C")
+    )
 
 
 def tckn_is_valid(value: str) -> bool:
@@ -145,12 +166,44 @@ def _mask_prose(text: str) -> str:
     return _apply(masked, find_mentions(masked))
 
 
+def _inline_code_spans(text: str) -> list[tuple[int, int]]:
+    """Satır içi kod aralıkları `(başlangıç, bitiş)`.
+
+    Önceki düzenli ifadeyle (`(`+)(?!`).+?(?<!`)\\1(?!`)`, DOTALL) aynı aralıklar, ama
+    O(n log n) sürede (ifade ters tırnak dizisinde ikinci dereceden süre alıyordu):
+    - Açılış, bir ters tırnak dizisinin sonekidir; en soldaki başlangıç (en uzun sonek) önce
+      denenir.
+    - Kapanış, açılıştan sonraki, uzunluğu tam açılışınki kadar olan ilk dizidir.
+    - Kapanış yoksa bir kısa sonek, o da yoksa sonraki dizi denenir; eşleşmeden sonra arama
+      kapanıştan sonra sürer.
+    """
+    runs = [(m.start(), m.end()) for m in _BACKTICKS.finditer(text)]
+    by_length: dict[int, list[int]] = {}
+    for index, (start, end) in enumerate(runs):
+        by_length.setdefault(end - start, []).append(index)
+    spans: list[tuple[int, int]] = []
+    index = 0
+    while index < len(runs):
+        start, end = runs[index]
+        for length in range(end - start, 0, -1):
+            same = by_length.get(length, ())
+            position = bisect_right(same, index)
+            if position < len(same):
+                close = same[position]
+                spans.append((end - length, runs[close][1]))
+                index = close + 1
+                break
+        else:
+            index += 1
+    return spans
+
+
 def _split_inline(text: str) -> list[tuple[bool, str]]:
     parts, cursor = [], 0
-    for m in _INLINE_CODE.finditer(text):
-        parts.append((False, text[cursor : m.start()]))
-        parts.append((True, m.group()))
-        cursor = m.end()
+    for start, end in _inline_code_spans(text):
+        parts.append((False, text[cursor:start]))
+        parts.append((True, text[start:end]))
+        cursor = end
     parts.append((False, text[cursor:]))
     return parts
 

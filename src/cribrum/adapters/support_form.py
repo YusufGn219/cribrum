@@ -28,7 +28,8 @@ _TITLE_FROM_MESSAGE_CHARS = 120
 
 class SupportFormAdapter(Adapter):
     name = "support_form"
-    version = "1.0"
+    # 1.1: görünmez karakterler maskeden önce atılır (`_common.mask_personal_data`).
+    version = "1.1"
 
     def __init__(self, entities: EntityMap) -> None:
         self.entities = entities

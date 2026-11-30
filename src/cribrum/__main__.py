@@ -5,6 +5,14 @@
 - `cribrum ingest <dosya...> --source-id <kimlik>`: dosyaları yükler, sonra gruplar.
 - `cribrum reprocess`: karantinayı ve eski adaptör sürümü sinyallerini yeniden işler, sonra
   gruplar.
+- `cribrum reprocess --llm [--limit N]`: önce aynı deterministik yeniden işleme, sonra hâlâ
+  çözülmemiş karantina kayıtlarında LLM yedeği (model yalnız başlık satırını seçer), sonra
+  gruplama. Kayıt içeriği yazdırılmaz. Sunucu çapındaki model hatasında ya da art arda
+  çok sayıda atlamada durur (1); o ana dek yazılan sinyaller kalır ve gruplanır.
+- `cribrum feedback list [--limit N]`: geri bildirim bekleyen triyaj sonuçları (her olayın en
+  yenisi). `cribrum feedback <sonuç-id> --approve | [--runbook ID | --no-runbook-fits]
+  [--priority P]`: geri bildirimi yeni satır olarak yazar; kart kimliği paketlerde aranır.
+  Serbest not yoktur; model geri bildirimden öğrenmez.
 - `cribrum llm check`: LLM sunucusuna kısa, sabit bir istem gönderir. Veritabanı gerekmez;
   yalnız LLM ayarları okunur. Çıkış: 0 başarılı, 1 hata, 2 geçersiz kullanım ya da ayar.
 - `cribrum runbooks search --pack <paket> "<metin>"`: paketin prosedürlerinde arar. Veritabanı,
@@ -22,10 +30,11 @@
 Çıkış kodu:
 - 0 başarılı.
 - 1 yükleme, veritabanı ya da gruplama hatası (3'ten önceliklidir).
-- 2 geçersiz kullanım ya da ayar.
+- 2 geçersiz kullanım ya da ayar (`feedback`'te bulunmayan sonuç ya da aynı düzeltme de).
 - 3 iş tamamlandı ama kayıt kaldı: `ingest` bu koşuda en az bir kaydı karantinaya yazdı,
-  `reprocess` sonrası en az bir kayıt hâlâ başarısız, `triage` sonrası beklemede kalan ya da
-  atlanan olay var.
+  `reprocess` sonrası en az bir kayıt hâlâ başarısız (`--llm` ile: yedeğin denediği bir kayıt
+  karantinada kaldı ya da eski sinyal güncellenemedi; `--limit` dışında kalanlar sayılmaz),
+  `triage` sonrası beklemede kalan ya da atlanan olay var.
 
 Dosya hatası yalnız o dosyayı düşürür, sonrakiler denenir ve gruplama yine çalışır.
 Veritabanı hatasında durulur ve gruplama çalışmaz.
@@ -46,10 +55,12 @@ from pydantic import ValidationError
 
 from cribrum import __version__
 from cribrum.adapters import default_adapters
-from cribrum.config import Settings, load_llm_settings, load_settings
-from cribrum.core.priority import PriorityRules
+from cribrum.config import LLMSettings, Settings, load_llm_settings, load_settings
+from cribrum.core.priority import PRIORITIES, PriorityRules
+from cribrum.core.privacy import mask_markdown
 from cribrum.core.runbooks import RunbookError, RunbookIndex
 from cribrum.core.schema import RawRecord
+from cribrum.fallback import FallbackOutcome, FallbackStoppedError, run_fallback
 from cribrum.grouping import group_signals
 from cribrum.ingest import (
     FileReport,
@@ -61,19 +72,34 @@ from cribrum.ingest import (
 )
 from cribrum.llm import LLMError, complete
 from cribrum.packs import PACK_NAMES, load_pack
-from cribrum.store import SchemaOutdatedError, ensure_current, list_pending_incidents, migrate
+from cribrum.store import (
+    Feedback,
+    SchemaOutdatedError,
+    ensure_current,
+    list_latest_triage_results,
+    list_pending_incidents,
+    migrate,
+    save_feedback,
+)
 from cribrum.triage import Outcome, PackRouter, Skipped, TriageStoppedError, triage_incidents
 
 CONNECT_TIMEOUT_SECONDS = 10
 MAX_TRIAGE_LIMIT = 1_000_000
+MAX_RESULT_ID = 2**63 - 1
 EXIT_FAILURE = 1
 EXIT_USAGE = 2
 EXIT_INCOMPLETE = 3
 LLM_CHECK_PROMPT = "Reply with the single word: ready"
 _EVIDENCE_TEXT = {
     "machine": "machine (a machine source reports it)",
-    "verified": "verified (user text, confirmed by a machine report nearby)",
-    "unverified": "unverified (user text only, no machine report nearby; escalated to a human)",
+    # Kullanıcı yazısı ya da makine sinyali için modelin verdiği tür: ikisi de kanıt değildir.
+    "verified": (
+        "verified (user text or a model-given kind, confirmed by a machine report nearby)"
+    ),
+    "unverified": (
+        "unverified (user text or a model-given kind only, no machine report nearby; "
+        "escalated to a human)"
+    ),
 }
 LLM_CHECK_MAX_TOKENS = 32
 
@@ -104,15 +130,30 @@ def build_parser() -> argparse.ArgumentParser:
     ingest.add_argument("files", nargs="+", type=Path, metavar="FILE")
     ingest.add_argument("--source-id", required=True, help="identifier of the data source")
 
-    commands.add_parser(
+    reprocess = commands.add_parser(
         "reprocess",
         help="retry quarantined and outdated records",
         description=(
             "Normalize unresolved quarantine records and signals of outdated adapter versions "
-            "again, then group signals into incidents. Exit code: 0 ok, 1 failure, "
+            "again, then group signals into incidents. With --llm, quarantine records that "
+            "still fail go to the local model, oldest first: the model only picks which line "
+            "or field of the record becomes the title (by number). The kind stays unknown, "
+            "the source type is 'unknown' (never a machine source), the entity comes from "
+            "the alias table and the time is left empty. Content is masked before it reaches "
+            "the model; empty, binary or textless records are not sent. Record content is "
+            "never printed. An invalid answer is retried once; a record whose model request "
+            "fails on its own (timeout, HTTP 400/413, invalid response) is skipped and stays "
+            "in quarantine; server-wide errors and 5 skips in a row stop the run (signals "
+            "saved before are kept and grouped). Exit code: 0 ok, 1 failure, "
             "2 usage or settings, 3 completed but some records still fail."
         ),
         allow_abbrev=False,
+    )
+    reprocess.add_argument(
+        "--llm", action="store_true", help="also try the model fallback on what still fails"
+    )
+    reprocess.add_argument(
+        "--limit", type=int, help="with --llm: at most this many records for the model (1 or more)"
     )
 
     triage = commands.add_parser(
@@ -124,8 +165,10 @@ def build_parser() -> argparse.ArgumentParser:
             "also for escalated incidents. Each result is saved on its own, so a stopped run "
             "continues where it left off. The summary is made of signal titles (masked); "
             "signal bodies are never printed. An urgent priority that comes only from user "
-            "text needs a machine report (app log or status page) nearby; without one it "
-            "stays urgent and is escalated as unverified. An incident whose model request "
+            "text, or from a kind the model gave to a signal, needs a machine report (app log "
+            "or status page, with the kind its source gave) nearby; without one it stays "
+            "urgent and is escalated as unverified. Each result prints its id for "
+            "'cribrum feedback'. An incident whose model request "
             "fails on its own (timeout, HTTP 400/413, invalid response) is skipped and stays "
             "pending; server-wide errors and 5 skips in a row stop the run. "
             "Exit code: 0 ok (also for escalated incidents), 1 failure, 2 usage or settings, "
@@ -144,6 +187,31 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="choose the pack by keywords and search score only (for measuring)",
     )
+
+    feedback = commands.add_parser(
+        "feedback",
+        help="list triage results awaiting feedback, or record feedback on one",
+        description=(
+            "'feedback list' shows the newest triage result of each incident that has no "
+            "feedback yet, newest first (summary masked and escaped). "
+            "'feedback RESULT_ID' records feedback on one result as a new row: either "
+            "--approve, or a correction: the right procedure (--runbook ID, which must exist "
+            "in a procedure pack, or --no-runbook-fits) and/or the right priority "
+            "(--priority). There is no free text, and the model does not learn from it. "
+            "Exit code: 0 ok, 1 failure, 2 usage (also an unknown result id or a correction "
+            "equal to the result)."
+        ),
+        allow_abbrev=False,
+    )
+    feedback.add_argument("target", metavar="list|RESULT_ID", help="'list' or a result id")
+    feedback.add_argument("--limit", type=int, help="with list: at most this many results")
+    feedback.add_argument("--approve", action="store_true", help="the result is right")
+    card = feedback.add_mutually_exclusive_group()
+    card.add_argument("--runbook", metavar="ID", help="the right procedure card")
+    card.add_argument(
+        "--no-runbook-fits", action="store_true", help="no procedure card fits this incident"
+    )
+    feedback.add_argument("--priority", choices=PRIORITIES, help="the right priority")
 
     llm = commands.add_parser("llm", help="language model server", allow_abbrev=False)
     llm_commands = llm.add_subparsers(dest="llm_command", required=True)
@@ -187,6 +255,27 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _llm_check()
     if args.command == "runbooks":
         return _runbooks_search(args.pack, args.text)
+    # Veritabanından önce: kullanım hatası bağlantı beklemeden bildirilir.
+    feedback_request: Feedback | None = None
+    if args.command == "feedback":
+        checked = _check_feedback_args(args)
+        if isinstance(checked, int):
+            return checked
+        feedback_request = checked
+    llm_settings: LLMSettings | None = None
+    if args.command == "reprocess":
+        if args.limit is not None and not args.llm:
+            _error("--limit needs --llm")
+            return EXIT_USAGE
+        if args.limit is not None and not 1 <= args.limit <= MAX_TRIAGE_LIMIT:
+            _error(f"invalid --limit: it must be between 1 and {MAX_TRIAGE_LIMIT}")
+            return EXIT_USAGE
+        if args.llm:
+            try:
+                llm_settings = load_llm_settings()
+            except ValueError as exc:
+                _error(str(exc))
+                return EXIT_USAGE
     try:
         settings = load_settings()
         label = settings.database_label
@@ -200,7 +289,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command == "db":
         return _migrate(settings)
     if args.command == "reprocess":
-        return _reprocess(settings)
+        return _reprocess(settings, llm_settings, args.limit)
+    if args.command == "feedback":
+        if feedback_request is None:
+            return _feedback_list(settings, args.limit)
+        return _feedback_save(settings, feedback_request)
     if args.command == "triage":
         return _triage(
             settings,
@@ -372,6 +465,7 @@ def _print_outcome(position: str, outcome: Outcome) -> None:
     if result.escalation_reason:
         head += f" ({result.escalation_reason})"
     print(f"{head} pack={result.pack or '-'} method={result.pack_method}")
+    print(f"  result id: {outcome.saved.result_id}")
     scores = " ".join(f"{name}={score:.2f}" for name, score in sorted(result.pack_scores.items()))
     print(
         f"  score/threshold: {scores}; signals: {len(result.signal_ids)} of {outcome.signal_count}"
@@ -474,8 +568,9 @@ def _ingest(settings: Settings, files: list[Path], source_id: str) -> int:
     return EXIT_INCOMPLETE if quarantined else 0
 
 
-def _reprocess(settings: Settings) -> int:
+def _reprocess(settings: Settings, llm: LLMSettings | None = None, limit: int | None = None) -> int:
     adapters = default_adapters()
+    fallback_left = fallback_stopped = False
     try:
         with _connect(settings) as conn:
             ensure_current(conn)
@@ -490,6 +585,16 @@ def _reprocess(settings: Settings) -> int:
                 _error("reprocess not confirmed as saved; grouping did not run")
                 return EXIT_FAILURE
             _print_reprocess_report(report)
+            if llm is not None:
+                try:
+                    fallback_left, fallback_stopped = _llm_fallback(conn, llm, limit)
+                except psycopg.Error as exc:
+                    _database_error(settings, exc)
+                    _error(
+                        "llm fallback stopped; signals saved before the error are kept; "
+                        "grouping did not run"
+                    )
+                    return EXIT_FAILURE
             grouped = _group(
                 settings, conn, "reprocessed records were saved, but grouping did not happen"
             )
@@ -500,9 +605,172 @@ def _reprocess(settings: Settings) -> int:
         _database_error(settings, exc)
         return EXIT_FAILURE
 
-    if not grouped:
+    if not grouped or fallback_stopped:
         return EXIT_FAILURE
-    return EXIT_INCOMPLETE if report.failures else 0
+    if llm is None:
+        return EXIT_INCOMPLETE if report.failures else 0
+    # Kalan karantina satırları yedeğe gitti; deterministik tarafta yalnız eski sinyaller.
+    signal_failed = any(item.target == "signal" for item in report.failures)
+    return EXIT_INCOMPLETE if signal_failed or fallback_left else 0
+
+
+def _llm_fallback(
+    conn: psycopg.Connection, llm: LLMSettings, limit: int | None
+) -> tuple[bool, bool]:
+    """Yedeği çalıştırıp yazar: (yedeğin denediği kayıt karantinada kaldı mı, koşu durdu mu)."""
+    print(f"llm fallback: model {llm.model}" + (f", at most {limit} record(s)" if limit else ""))
+    sys.stdout.flush()
+    counts: dict[str, int] = {}
+    stopped = False
+    try:
+        for number, outcome in enumerate(run_fallback(conn, llm, limit=limit), start=1):
+            counts[outcome.status] = counts.get(outcome.status, 0) + 1
+            _print_fallback_outcome(number, outcome)
+    except (LLMError, FallbackStoppedError) as exc:
+        _error(str(exc))
+        _error("llm fallback stopped; signals saved before the error are kept")
+        stopped = True
+    statuses = ("resolved", "already_resolved", "unreadable", "invalid_output", "unstorable")
+    print(
+        f"llm fallback: checked={sum(counts.values())} "
+        + " ".join(f"{status}={counts.get(status, 0)}" for status in statuses)
+        + f" skipped={counts.get('skipped', 0)}"
+    )
+    sys.stdout.flush()
+    left = sum(counts.get(s, 0) for s in ("unreadable", "invalid_output", "unstorable", "skipped"))
+    return left > 0, stopped
+
+
+def _print_fallback_outcome(number: int, outcome: FallbackOutcome) -> None:
+    # Kayıt içeriği, başlık ve gövde yazdırılmaz: yalnız kimlik, numara ve sayılar.
+    status = outcome.status
+    if status == "skipped":
+        text = f"skipped ({outcome.detail}); still quarantined"
+    else:
+        if status in ("resolved", "already_resolved"):
+            assert outcome.signal is not None
+            text = (
+                f"{status.replace('_', ' ')} (title: candidate {outcome.candidate} of "
+                f"{outcome.candidates}; entity: {outcome.signal.entity}"
+            )
+        elif status == "unreadable":
+            text = f"still quarantined (unreadable: {outcome.detail}; not sent to the model"
+        elif outcome.detail:
+            # `unstorable`: yalnız hata türü (içerik taşımaz).
+            text = f"still quarantined ({status}: {outcome.detail}"
+        else:
+            text = f"still quarantined ({status}"
+        if outcome.attempts:
+            duration = outcome.duration_seconds
+            text += (
+                f"; attempts={outcome.attempts} "
+                f"duration={'-' if duration is None else f'{duration:.2f}s'}"
+            )
+        text += ")"
+    print(f"[{number}] raw {outcome.record.raw_id[:12]}: {text}")
+    sys.stdout.flush()
+
+
+def _check_feedback_args(args: argparse.Namespace) -> Feedback | int | None:
+    """`list` için `None`, geri bildirim için `Feedback`, kullanım hatasında çıkış kodu."""
+    corrections = args.runbook is not None or args.no_runbook_fits or args.priority is not None
+    if args.target == "list":
+        if args.approve or corrections:
+            _error("'feedback list' takes no --approve, --runbook, --no-runbook-fits or --priority")
+            return EXIT_USAGE
+        if args.limit is not None and not 1 <= args.limit <= MAX_TRIAGE_LIMIT:
+            _error(f"invalid --limit: it must be between 1 and {MAX_TRIAGE_LIMIT}")
+            return EXIT_USAGE
+        return None
+    if args.limit is not None:
+        _error("--limit is only for 'feedback list'")
+        return EXIT_USAGE
+    target = args.target
+    if not (target.isascii() and target.isdigit() and 1 <= int(target) <= MAX_RESULT_ID):
+        _error("invalid result id: expected 'list' or a positive whole number")
+        return EXIT_USAGE
+    if args.approve and corrections:
+        _error("--approve cannot be combined with --runbook, --no-runbook-fits or --priority")
+        return EXIT_USAGE
+    if not args.approve and not corrections:
+        _error("give --approve, or a correction: --runbook ID, --no-runbook-fits, --priority")
+        return EXIT_USAGE
+    if args.runbook is not None:
+        try:
+            known = {rb.id for name in PACK_NAMES for rb in load_pack(name).runbooks}
+        except (OSError, ValueError) as exc:
+            _error(f"could not load procedure packs: {exc}")
+            return EXIT_FAILURE
+        if args.runbook not in known:
+            _error(
+                f"unknown runbook {_escape_unprintable(args.runbook)!r}: "
+                "it is not in any procedure pack"
+            )
+            return EXIT_USAGE
+    return Feedback(
+        triage_result_id=int(target),
+        verdict="approved" if args.approve else "corrected",
+        runbook_id=args.runbook,
+        no_runbook_fits=args.no_runbook_fits,
+        priority=args.priority,
+    )
+
+
+def _feedback_list(settings: Settings, limit: int | None) -> int:
+    try:
+        with _connect(settings) as conn:
+            ensure_current(conn)
+            results = list_latest_triage_results(conn, awaiting_feedback=True, limit=limit)
+    except SchemaOutdatedError as exc:
+        _schema_error(exc)
+        return EXIT_FAILURE
+    except psycopg.Error as exc:
+        _database_error(settings, exc)
+        return EXIT_FAILURE
+
+    print(f"{settings.database_label} (env: {settings.env})")
+    print(f"triage results awaiting feedback (newest first): {len(results)}")
+    for result in results:
+        print(
+            f"result {result.id}: {result.status} priority={result.priority or '-'} "
+            f"evidence={result.urgency_evidence or '-'} pack={result.pack or '-'} "
+            f"runbook={result.runbook_id or '-'}"
+        )
+        # Özet saklanırken maskelenmişti; yine de maske ve kaçıştan geçer.
+        summary = mask_markdown(result.summary or "")
+        print(f"  summary (signal titles): {_escape_unprintable(summary) or '-'}")
+    return 0
+
+
+def _feedback_save(settings: Settings, feedback: Feedback) -> int:
+    try:
+        with _connect(settings) as conn:
+            ensure_current(conn)
+            try:
+                feedback_id = save_feedback(conn, feedback)
+            except (LookupError, ValueError) as exc:
+                _error(f"{exc}; nothing was saved")
+                return EXIT_USAGE
+    except SchemaOutdatedError as exc:
+        _schema_error(exc)
+        return EXIT_FAILURE
+    except psycopg.Error as exc:
+        _database_error(settings, exc)
+        return EXIT_FAILURE
+
+    parts = []
+    if feedback.runbook_id is not None:
+        parts.append(f"runbook={feedback.runbook_id}")
+    if feedback.no_runbook_fits:
+        parts.append("no runbook fits")
+    if feedback.priority is not None:
+        parts.append(f"priority={feedback.priority}")
+    detail = f" ({', '.join(parts)})" if parts else ""
+    print(
+        f"feedback {feedback_id} saved for triage result {feedback.triage_result_id}: "
+        f"{feedback.verdict}{detail}"
+    )
+    return 0
 
 
 def _group(settings: Settings, conn: psycopg.Connection, failure_message: str) -> bool:

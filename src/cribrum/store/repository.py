@@ -25,6 +25,19 @@ Triyaj (`list_pending_incidents` -> `load_incident_signals` -> `find_corroborate
 - Metin alanlarında (`summary`, `suggested_action`, `runbook_id`, `cited_signal_ids`)
   saklanamayan karakterler görünür kaçış dizisine çevrilir.
 - Bağlantının yalıtım düzeyi Postgres varsayılanı (READ COMMITTED) olmalıdır.
+
+LLM yedeği (`read_unresolved_quarantine` -> model -> `save_llm_fallback_signal`):
+- Okuma kilit tutmaz, sınırlıdır ve `(karantinaya giriş zamanı, raw_id)` sırasıyla döner;
+  `after` ile kaldığı yerden devam eder (başarısız kayıtlar baştaki sırayı tıkamaz).
+  İçerik sorguda kesilebilir (`content_chars`); tam uzunluk ayrıca döner.
+- Yazma kendi işlemini açar ve commit eder: satır hâlâ çözülmemişse `resolved_at` vurulur
+  ve sinyal yazılır, ikisi birlikte. Satır bu arada (başka işçi ya da `reprocess`)
+  çözülmüşse hiçbir şey yazılmaz ve `False` döner: aynı kayda çift sinyal olmaz. Bu
+  yüzden aynı satırı birden çok işçinin işlemesi veriyi bozmaz, yalnız model işi boşa
+  gider.
+
+Geri bildirim (`list_latest_triage_results` -> operatör -> `save_feedback`): geçmiştir,
+her çağrı yeni satır yazar; `save_feedback` kendi işlemini açar ve commit eder.
 """
 
 from __future__ import annotations
@@ -422,8 +435,10 @@ def find_corroborated_elsewhere(
     """Başka olayda (ya da henüz gruplanmamış) kanıtı olan sinyallerin kimlikleri.
 
     Kanıt: aynı varlıkta (`unknown` değil), sinyalin zamanına `EVIDENCE_WINDOW` içinde bir
-    makine kaynağının hata ya da kesinti bildirmesi (`core.evidence`). Hangi sinyallerin
-    sorulacağına (kullanıcı yazısı olanlar) çağıran karar verir. Kendi kısa işlemini açar.
+    makine kaynağının hata ya da kesinti bildirmesi (`core.evidence`; kaynağın söylediği tür,
+    modelin söylediği tür kanıt olamaz). Hangi sinyallerin sorulacağına çağıran karar verir:
+    kullanıcı yazıları ve türünü kaynağın söylemediği (modelin tür vereceği) makine sinyalleri.
+    Kendi kısa işlemini açar.
     """
     asked = [s for s in signals if s.entity != UNKNOWN_ENTITY]
     if not asked:
@@ -535,6 +550,224 @@ def save_triage_result(
             )
             closed = cursor.rowcount == 1
     return SavedTriage(result_id=row[0], triage_closed=closed)
+
+
+def _require_idle(conn: psycopg.Connection, name: str) -> None:
+    # Açık işlem içinde `transaction()` yalnız savepoint olur: yazılan commit edilmeden kalır.
+    if conn.info.transaction_status != TransactionStatus.IDLE:
+        raise RuntimeError(f"{name}() needs an idle connection; commit or roll back first")
+
+
+@dataclass(frozen=True)
+class QuarantinedRecord:
+    """Çözülmemiş karantina satırı ve ham kaydı."""
+
+    raw_id: str
+    source_id: str
+    locator: str | None
+    # Güvenilmez serbest metin: talimat değil, veridir. `content_chars` verildiyse yalnız
+    # içeriğin başıdır: ham kayıt yerine geçmez, `raw_id` bundan yeniden hesaplanamaz.
+    content: str = field(repr=False)
+    received_at: datetime
+    reason: str
+    # Adaptörün hata açıklaması; kayıt içeriğinden parça taşıyabilir.
+    detail: str = field(repr=False)
+    adapter: str | None
+    # Karantinaya giriş zamanı (`quarantine.stored_at`); sıranın ilk anahtarı.
+    quarantined_at: datetime
+    # Ham içeriğin tam uzunluğu (karakter); `content` kırpılmış olsa da.
+    content_length: int
+
+
+def read_unresolved_quarantine(
+    conn: psycopg.Connection,
+    *,
+    limit: int,
+    after: QuarantinedRecord | None = None,
+    content_chars: int | None = None,
+) -> list[QuarantinedRecord]:
+    """Çözülmemiş karantina kayıtları, `(quarantined_at, raw_id)` sırasıyla, en çok `limit`.
+
+    Kilit tutmaz; kendi kısa işlemini açıp kapatır. `after` verilirse yalnız ondan sonra
+    gelenler döner (bir önceki çağrının son öğesi verilir). `content_chars` verilirse
+    içeriğin yalnız baştaki o kadar karakteri sorguda kesilip getirilir; tam uzunluk
+    `content_length`'tedir.
+    """
+    if limit < 1:
+        raise ValueError("limit must be at least 1")
+    if content_chars is not None and not 1 <= content_chars <= _MAX_CONTENT_CHARS:
+        raise ValueError(f"content_chars must be between 1 and {_MAX_CONTENT_CHARS}")
+    chars = _MAX_CONTENT_CHARS if content_chars is None else content_chars
+    params: dict[str, object] = {"limit": limit, "chars": chars}
+    if after is None:
+        query = _UNRESOLVED_QUARANTINE
+    else:
+        query = _UNRESOLVED_QUARANTINE_AFTER
+        params |= {"after_at": after.quarantined_at, "after_id": after.raw_id}
+    with conn.transaction(), conn.cursor(row_factory=class_row(QuarantinedRecord)) as cursor:
+        return cursor.execute(query, params).fetchall()
+
+
+# `left()` int4 alır; bu, "kesme yok" demektir (Postgres metni 1 GB'tan kısa).
+_MAX_CONTENT_CHARS = 2**31 - 1
+
+# İki sabit sorgu: satır karşılaştırması (`after`) `quarantine_unresolved_idx` dizinini
+# kullanabilsin diye "parametre NULL ise" biçiminde tek sorguya birleştirilmez.
+_UNRESOLVED_QUARANTINE = """
+    SELECT q.raw_id, r.source_id, r.locator, left(r.content, %(chars)s) AS content,
+           r.received_at, q.reason, q.detail, q.adapter, q.stored_at AS quarantined_at,
+           char_length(r.content) AS content_length
+    FROM quarantine q JOIN raw_records r ON r.raw_id = q.raw_id
+    WHERE q.resolved_at IS NULL
+    ORDER BY q.stored_at, q.raw_id
+    LIMIT %(limit)s
+"""
+_UNRESOLVED_QUARANTINE_AFTER = """
+    SELECT q.raw_id, r.source_id, r.locator, left(r.content, %(chars)s) AS content,
+           r.received_at, q.reason, q.detail, q.adapter, q.stored_at AS quarantined_at,
+           char_length(r.content) AS content_length
+    FROM quarantine q JOIN raw_records r ON r.raw_id = q.raw_id
+    WHERE q.resolved_at IS NULL
+      AND (q.stored_at, q.raw_id) > (%(after_at)s, %(after_id)s)
+    ORDER BY q.stored_at, q.raw_id
+    LIMIT %(limit)s
+"""
+
+
+def save_llm_fallback_signal(conn: psycopg.Connection, signal: Signal) -> bool:
+    """LLM yedeğinin sinyalini yazar ve karantina satırını çözer; tek işlem, commit eder.
+
+    `True`: yazıldı. `False`: satır bu arada çözülmüştü, hiçbir şey yazılmadı.
+    Karantinada hiç satırı olmayan kayıt hatadır (`LookupError`).
+    """
+    _require_idle(conn, "save_llm_fallback_signal")
+    if signal.provenance.method != "llm_fallback":
+        raise ValueError("signal provenance method must be 'llm_fallback'")
+
+    with conn.transaction():
+        conn.execute("SELECT set_config('lock_timeout', %s, true)", (str(TRIAGE_LOCK_TIMEOUT_MS),))
+        # Önce satır kilitlenip çözülür: aynı satırı çözen ikinci işlem burada bekler, sonra
+        # satırı çözülmüş görür ve sinyal yazmaz.
+        resolved = conn.execute(
+            """
+            UPDATE quarantine SET resolved_at = now()
+            WHERE raw_id = %s AND resolved_at IS NULL
+            RETURNING raw_id
+            """,
+            (signal.raw_ref,),
+        ).fetchone()
+        if resolved is None:
+            exists = conn.execute(
+                "SELECT 1 FROM quarantine WHERE raw_id = %s", (signal.raw_ref,)
+            ).fetchone()
+            if exists is None:
+                raise LookupError(f"quarantine row was not found (raw_id: {signal.raw_ref[:12]})")
+            return False
+        insert_signal(conn, signal)
+    return True
+
+
+FeedbackVerdict = Literal["approved", "corrected"]
+
+
+@dataclass(frozen=True)
+class TriageSummary:
+    """Bir olayın en yeni triyaj sonucunun özeti."""
+
+    id: int
+    incident_id: str
+    status: TriageStatus
+    priority: Priority | None
+    urgency_evidence: UrgencyEvidence | None
+    pack: str | None
+    runbook_id: str | None
+    summary: str | None = field(repr=False)
+
+
+def list_latest_triage_results(
+    conn: psycopg.Connection, *, awaiting_feedback: bool = False, limit: int | None = None
+) -> list[TriageSummary]:
+    """Her olayın en yeni triyaj sonucu, en yeniden eskiye (`id` azalan).
+
+    `awaiting_feedback=True`: yalnız hiç geri bildirimi olmayanlar. Aynı olayın daha eski
+    sonuçları listelenmez. Olay artık yoksa (yeniden gruplama) sonuç yine listelenir.
+    Kendi kısa işlemini açıp kapatır.
+    """
+    if limit is not None and limit < 1:
+        raise ValueError("limit must be at least 1")
+    with conn.transaction(), conn.cursor(row_factory=class_row(TriageSummary)) as cursor:
+        return cursor.execute(
+            """
+            SELECT t.id, t.incident_id, t.status, t.priority, t.urgency_evidence, t.pack,
+                   t.runbook_id, t.summary
+            FROM triage_results t
+            WHERE NOT EXISTS (
+                      SELECT 1 FROM triage_results n
+                      WHERE n.incident_id = t.incident_id AND n.id > t.id
+                  )
+              AND (NOT %(awaiting)s OR NOT EXISTS (
+                      SELECT 1 FROM triage_feedback f WHERE f.triage_result_id = t.id
+                  ))
+            ORDER BY t.id DESC
+            LIMIT %(limit)s::bigint
+            """,
+            {"awaiting": awaiting_feedback, "limit": limit},
+        ).fetchall()
+
+
+@dataclass(frozen=True, kw_only=True)
+class Feedback:
+    """`triage_feedback` satırı (`id` ve `created_at` hariç). Tutarlılığı veritabanı zorlar.
+
+    `corrected` en az bir düzeltme ister: `runbook_id`, `no_runbook_fits` ya da `priority`.
+    """
+
+    triage_result_id: int
+    verdict: FeedbackVerdict
+    # Doğru kart; sonuçtaki kartla aynı olamaz.
+    runbook_id: str | None = None
+    # "Hiçbir kart uymuyor"; `runbook_id` ile birlikte verilemez.
+    no_runbook_fits: bool = False
+    # Doğru öncelik; sonuçtaki öncelikle aynı olamaz.
+    priority: Priority | None = None
+
+
+def save_feedback(conn: psycopg.Connection, feedback: Feedback) -> int:
+    """Geri bildirimi yeni satır olarak yazar ve commit eder; satırın `id`'sini döndürür.
+
+    Sonuç yoksa `LookupError`; düzeltme sonuçtakiyle aynıysa `ValueError` (yazılmaz).
+    Kartın gerçekten var olduğunu veritabanı bilmez: çağıran prosedür dizininde denetler.
+    """
+    _require_idle(conn, "save_feedback")
+    with conn.transaction():
+        result = conn.execute(
+            "SELECT runbook_id, priority FROM triage_results WHERE id = %s",
+            (feedback.triage_result_id,),
+        ).fetchone()
+        if result is None:
+            raise LookupError(f"triage result was not found (id: {feedback.triage_result_id})")
+        runbook_id, priority = result
+        if feedback.runbook_id is not None and feedback.runbook_id == runbook_id:
+            raise ValueError("corrected runbook is the same as the result's runbook")
+        if feedback.priority is not None and feedback.priority == priority:
+            raise ValueError("corrected priority is the same as the result's priority")
+        row = conn.execute(
+            """
+            INSERT INTO triage_feedback (
+                triage_result_id, verdict, correct_runbook_id, no_runbook_fits, correct_priority
+            ) VALUES (%s, %s, %s, %s, %s)
+            RETURNING id
+            """,
+            (
+                feedback.triage_result_id,
+                feedback.verdict,
+                feedback.runbook_id,
+                feedback.no_runbook_fits,
+                feedback.priority,
+            ),
+        ).fetchone()
+        assert row is not None
+    return row[0]
 
 
 @dataclass(frozen=True)

@@ -6,7 +6,8 @@ Issue güncellenince (yeni yorum, kapanma) içerik değişir ve yeni ham kayıt 
 
 Kişisel veri: yazar, atananlar, avatarlar sinyale taşınmaz. Başlık ve metin Markdown
 olarak maskelenir: kod blokları korunur, düz metindeki `@anma`, e-posta, telefon,
-TC kimlik no ve vergi no maskelenir.
+TC kimlik no ve vergi no maskelenir. Maskeden önce görünmez karakterler atılır
+(`core.privacy.strip_invisible`); sürüm 1.1'den beri.
 Pull request'ler issue değildir; nedeni yazılı olarak reddedilir.
 """
 
@@ -18,7 +19,7 @@ from cribrum.adapters._common import parse_timestamp, require_str, try_json_obje
 from cribrum.core import kinds
 from cribrum.core.adapter import Adapter, ParseError
 from cribrum.core.entities import UNKNOWN, EntityMap, fold
-from cribrum.core.privacy import mask_markdown
+from cribrum.core.privacy import mask_markdown, strip_invisible
 from cribrum.core.schema import RawRecord, Signal
 
 SOURCE_TYPE = "issue_tracker"
@@ -38,7 +39,8 @@ _LABEL_KINDS: tuple[tuple[str, frozenset[str]], ...] = (
 
 class IssueTrackerAdapter(Adapter):
     name = "issue_tracker"
-    version = "1.0"
+    # 1.1: görünmez karakterler maskeden önce atılır (başlık ve gövde değişebilir).
+    version = "1.1"
 
     def __init__(self, entities: EntityMap) -> None:
         self.entities = entities
@@ -57,7 +59,7 @@ class IssueTrackerAdapter(Adapter):
         number = obj.get("number")
         if not isinstance(number, int) or isinstance(number, bool) or number <= 0:
             raise ParseError("field number must be a positive integer")
-        title = mask_markdown(require_str(obj, "title")).strip()
+        title = mask_markdown(strip_invisible(require_str(obj, "title"))).strip()
         state = require_str(obj, "state").lower()
         if state not in _STATES:
             raise ParseError(f"unknown issue state: {state!r}")
@@ -79,7 +81,7 @@ class IssueTrackerAdapter(Adapter):
             raw,
             source_type=SOURCE_TYPE,
             title=title,
-            body=mask_markdown(body or ""),
+            body=mask_markdown(strip_invisible(body or "")),
             occurred_at=created_at,
             entity=entity,
             kind=_kind_from_labels(labels),

@@ -42,6 +42,20 @@ def test_masking_hides_emails_and_phones(text, expected):
 
 
 @pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("Tel: 0532­123 45 67", "Tel: [telefon]"),
+        ("Tel: 05​32 123 45 67", "Tel: [telefon]"),
+        ("Bana ayse​@example.com yazın", "Bana [email] yazın"),
+        ("TC 100000­00146", "TC [kimlik-no]"),
+        ("VKN 1234⁠567890", "VKN [vergi-no]"),
+    ],
+)
+def test_invisible_characters_are_removed_before_masking(text, expected):
+    assert mask_personal_data(text) == expected
+
+
+@pytest.mark.parametrize(
     "text",
     [
         "Sipariş no: 12345678901234",

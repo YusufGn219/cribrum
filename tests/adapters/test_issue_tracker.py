@@ -77,6 +77,30 @@ def test_code_block_is_preserved_while_identifiers_are_masked(fixture_signals):
     assert "[email]" in body and "[telefon]" in body
 
 
+@pytest.mark.parametrize("char", ["­", "​", "\x00"])
+def test_identifiers_split_by_invisible_characters_are_masked(entities, char):
+    result = run(
+        entities,
+        issue(
+            title=f"Arayan 05{char}32 123 45 67",
+            body=f"@ve{char}li yazdı: ali{char}@example.com, TC 100000{char}00146, "
+            f"VKN 1234{char}567890",
+        ),
+    )
+
+    assert isinstance(result, Normalized)
+    s = result.signal
+    assert s.title == "Arayan [telefon]"
+    assert s.body == "[kullanıcı] yazdı: [email], TC [kimlik-no], VKN [vergi-no]"
+    assert s.provenance.adapter_version == "1.1"
+
+
+def test_title_of_invisible_characters_only_is_rejected(entities):
+    result = run(entities, issue(title="​­"))
+
+    assert isinstance(result, Rejected) and result.reason == "invalid_output"
+
+
 def test_vkn_with_context_is_masked_and_label_gives_kind(fixture_signals):
     s = fixture_signals[1]
 
