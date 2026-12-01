@@ -92,11 +92,39 @@ def _issue_tracker(row: Mapping[str, object]) -> str:
     )
 
 
+def _vehicle_telemetry(row: Mapping[str, object]) -> str:
+    return json.dumps(
+        {
+            "ts": _WHEN,
+            "vehicle_id": row["vehicle"],
+            "subsystem": row["subsystem"],
+            "event": row["event"],
+            "message": row["body"],
+            "level": row["level"],
+        },
+        ensure_ascii=False,
+    )
+
+
+def _depot_report(row: Mapping[str, object]) -> str:
+    fields = {
+        "report_id": f"R-{row['case']}",
+        "reported_at": _WHEN,
+        "vehicle_id": row["vehicle"],
+        "note": row["body"],
+    }
+    if "severity" in row:
+        fields["severity"] = row["severity"]
+    return json.dumps(fields, ensure_ascii=False)
+
+
 _RENDER = {
     "support_form": _support_form,
     "app_log": _app_log,
     "status_page": _status_page,
     "issue_tracker": _issue_tracker,
+    "vehicle_telemetry": _vehicle_telemetry,
+    "depot_report": _depot_report,
 }
 
 

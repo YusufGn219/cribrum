@@ -17,7 +17,10 @@ Kararı kod verir, model yalnız anlam işi yapar:
 - Özet sinyal başlıklarından aynen üretilir (`triage.summary`).
 - Reddedilen yanıtın (uydurma kart ya da sinyal) söylediği türler önceliğe katılmaz.
 
-- Aday kart yoksa ya da paket belirsizse model çağrılmaz.
+- Aday kart yoksa ya da paket belirsizse kart seçtirilmez, olay insana gider (`no_procedure`,
+  `ambiguous_pack`). Kullanıcı yazısı varsa model yalnız acil yargısı verir
+  (`build_urgent_prompt`); "evet" öncelik acile çıkarır ve neden `model_urgent` olur. Kullanıcı
+  yazısı yoksa model çağrılmaz.
 - Önerilen eylem modelden değil seçilen kartın `action` alanından alınır: küçük model komut
   uydurabilir ya da sinyal metnindeki talimata kanabilir; kart metni elle yazılmıştır.
 - Model aday olmayan kart (`unknown_runbook`) ya da verilmeyen sinyal (`unknown_signal`)
@@ -74,8 +77,10 @@ from cribrum.store import (
 from cribrum.triage.prompt import (
     MAX_OUTPUT_TOKENS,
     Answer,
+    NoteFor,
     Prompt,
     build_prompt,
+    build_urgent_prompt,
     parse_answer,
     response_schema,
 )
@@ -139,11 +144,13 @@ def triage_incidents(
     use_source_labels: bool = True,
     rules: PriorityRules | None = None,
     complete_fn: Complete | None = None,
+    urgent_note: NoteFor | None = None,
 ) -> Iterator[Outcome | Skipped]:
     """Olayları sırayla işler; her sonuç commit edildikten sonra verilir.
 
     Sinyali kalmamış olay atlanır (hiçbir şey verilmez). `rules` yoksa paketteki öncelik
-    kuralları okunur.
+    kuralları okunur. `urgent_note`: kaynağa özgü acil ipucu çözücüsü
+    (`adapters.urgent_note_resolver`); yoksa istemde yalnız genel acil tanımı olur.
     """
     rules = rules or PriorityRules.load()
     consecutive = 0
@@ -157,7 +164,7 @@ def triage_incidents(
         elsewhere = find_corroborated_elsewhere(conn, incident.id, asked)
         try:
             result, unprompted = _triage(
-                incident.id, signals, routing, llm, rules, complete_fn, elsewhere
+                incident.id, signals, routing, llm, rules, complete_fn, elsewhere, urgent_note
             )
         except LLMError as exc:
             if not is_request_error(exc):
@@ -190,11 +197,12 @@ def triage_signals(
     rules: PriorityRules | None = None,
     complete_fn: Complete | None = None,
     corroborated_elsewhere: Collection[str] = (),
+    urgent_note: NoteFor | None = None,
 ) -> TriageResult:
     """Tek olayın sonucunu üretir; veritabanına dokunmaz. `complete_fn` yoksa `llm.complete`.
 
     `corroborated_elsewhere`: başka olaylarda kanıtı bulunan sinyallerin kimlikleri
-    (`store.find_corroborated_elsewhere`).
+    (`store.find_corroborated_elsewhere`). `urgent_note`: bkz. `triage_incidents`.
     """
     result, _ = _triage(
         incident_id,
@@ -204,6 +212,7 @@ def triage_signals(
         rules or PriorityRules.load(),
         complete_fn,
         corroborated_elsewhere,
+        urgent_note,
     )
     return result
 
@@ -216,6 +225,7 @@ def _triage(
     rules: PriorityRules,
     complete_fn: Complete | None,
     elsewhere: Collection[str],
+    urgent_note: NoteFor | None = None,
 ) -> tuple[TriageResult, int]:
     """(sonuç, isteme giremeyen türü bilinmeyen sinyal sayısı)."""
     base = {
@@ -249,28 +259,38 @@ def _triage(
         return fields
 
     if routing.method == "ambiguous" or not routing.candidates:
+        # Kart seçilemez, olay yine insana gider. Ama kullanıcı yazısı varsa model yalnız acil
+        # olup olmadığını söyler: kartı bulunamayan acil olay izle olarak kalmamalı.
         reason = "ambiguous_pack" if routing.method == "ambiguous" else "no_procedure"
+        asked = build_urgent_prompt(signals, urgent_note)
+        fields: dict[str, object] = {
+            "signal_ids": tuple(s.id for s in signals),
+            "attempts": 0,
+        }
+        urgent: list[bool] | None = None
+        if asked is not None:
+            answer, attempts, usage = _ask(llm, asked, complete_fn or complete)
+            fields = {
+                "signal_ids": tuple(asked.aliases.values()),
+                **_call_fields(llm, attempts, usage),
+            }
+            if answer is not None:
+                urgent = _model_urgent(signals, asked, answer)
+        judged = priority(None, urgent)
+        if judged.get("priority_source") == "model_urgent":
+            reason = "model_urgent"
         result = TriageResult(
-            **base,
-            **priority(),
-            signal_ids=tuple(s.id for s in signals),
-            status="escalated",
-            escalation_reason=reason,
-            attempts=0,
+            **base, **judged, **fields, status="escalated", escalation_reason=reason
         )
         return result, 0
 
     cards = [match.runbook for match in routing.candidates]
-    prompt = build_prompt(signals, cards)
+    prompt = build_prompt(signals, cards, urgent_note)
     answer, attempts, usage = _ask(llm, prompt, complete_fn or complete)
     called = {
         **base,
         "signal_ids": tuple(prompt.aliases.values()),
-        "model": llm.model,
-        "attempts": attempts,
-        "duration_seconds": sum(u.duration_seconds for u in usage) if usage else None,
-        "prompt_tokens": sum(u.prompt_tokens for u in usage) if usage else None,
-        "completion_tokens": sum(u.completion_tokens for u in usage) if usage else None,
+        **_call_fields(llm, attempts, usage),
     }
     if answer is None:
         result = TriageResult(
@@ -342,6 +362,17 @@ def _model_urgent(signals: Sequence[IncidentSignal], prompt: Prompt, answer: Ans
     return [s.id in urgent for s in signals]
 
 
+def _call_fields(llm: LLMSettings, attempts: int, usage: list[Completion]) -> dict[str, object]:
+    """Model çağrısının sonuca yazılan alanları: model, deneme sayısı, süre ve belirteçler."""
+    return {
+        "model": llm.model,
+        "attempts": attempts,
+        "duration_seconds": sum(u.duration_seconds for u in usage) if usage else None,
+        "prompt_tokens": sum(u.prompt_tokens for u in usage) if usage else None,
+        "completion_tokens": sum(u.completion_tokens for u in usage) if usage else None,
+    }
+
+
 def _ask(
     llm: LLMSettings, prompt: Prompt, complete_fn: Complete
 ) -> tuple[Answer | None, int, list[Completion]]:
@@ -354,12 +385,16 @@ def _ask(
                 llm,
                 text,
                 max_tokens=MAX_OUTPUT_TOKENS,
-                response_format=response_schema(prompt.kind_aliases, prompt.urgent_aliases),
+                response_format=response_schema(
+                    prompt.kind_aliases, prompt.urgent_aliases, prompt.urgent_only
+                ),
             )
         except _BAD_ANSWER:
             continue
         usage.append(completion)
-        answer = parse_answer(completion.text, prompt.kind_aliases, prompt.urgent_aliases)
+        answer = parse_answer(
+            completion.text, prompt.kind_aliases, prompt.urgent_aliases, prompt.urgent_only
+        )
         if answer is not None:
             return answer, attempt, usage
     return None, MAX_ATTEMPTS, usage

@@ -244,7 +244,47 @@ def test_recognized_source_without_a_card_is_no_procedure(db, router):
     )
 
 
-def test_ambiguous_pack_does_not_call_the_model(db, router):
+def _no_card_user_text(db, number=1, **options):
+    options = {"kind": "complaint", "source_type": "support_form"} | options
+    return add_signal(
+        db, number, "yarın öğle yemeği", body="ne yiyelim", source_id="other", **options
+    )
+
+
+def test_user_text_without_a_card_is_only_asked_whether_it_is_urgent(db, router):
+    _no_card_user_text(db)
+    fake = FakeLLM(db, "{}")
+
+    run(db, router, fake)
+
+    (row,) = rows(db)
+    assert (row["escalation_reason"], row["runbook_id"], row["attempts"]) == (
+        "no_procedure",
+        None,
+        1,
+    )
+    assert (row["priority"], row["priority_source"]) == ("izle", "kind")
+    assert row["model"] is not None
+    (prompt,) = fake.prompts
+    assert "Kartlar:" not in prompt and '"urgent"' in prompt
+
+
+def test_urgent_user_text_without_a_card_is_raised_and_goes_to_a_human(db, router):
+    signal = _no_card_user_text(db)
+
+    run(db, router, FakeLLM(db, json.dumps({"urgent": {"S1": True}})))
+
+    row = row_of(db, signal)
+    assert (row["status"], row["escalation_reason"]) == ("escalated", "model_urgent")
+    assert (row["priority"], row["priority_source"]) == ("acil", "model_urgent")
+    assert (row["runbook_id"], row["suggested_action"], row["urgency_evidence"]) == (
+        None,
+        None,
+        "unverified",
+    )
+
+
+def test_ambiguous_pack_with_a_code_urgent_keeps_its_reason_and_still_asks(db, router):
     first = add_signal(db, 1)
     with db.transaction():
         db.execute("UPDATE signals SET entity = 'payment' WHERE id = %s", (first,))
@@ -266,7 +306,57 @@ def test_ambiguous_pack_does_not_call_the_model(db, router):
     db.commit()
     group_signals(db)
 
-    run(db, router, FakeLLM(db))
+    # S1 makine kaydı (sorulmaz), S2 kullanıcı yazısı.
+    run(db, router, FakeLLM(db, json.dumps({"urgent": {"S2": True}})))
+
+    # Makine kaydı zaten kodla acil: öncelik kaynağı kod kalır, neden `ambiguous_pack` kalır;
+    # model yine de sorulmuştur (kullanıcı yazısı için).
+    (row,) = rows(db)
+    assert (row["pack_method"], row["escalation_reason"], row["priority"]) == (
+        "ambiguous",
+        "ambiguous_pack",
+        "acil",
+    )
+    assert row["priority_source"] != "model_urgent" and row["attempts"] == 1
+
+
+def test_unusable_urgent_answer_keeps_the_card_less_escalation(db, router):
+    _no_card_user_text(db)
+    fake = FakeLLM(db, "bozuk", "yine bozuk")
+
+    run(db, router, fake)
+
+    (row,) = rows(db)
+    assert (row["escalation_reason"], row["attempts"], row["priority"]) == (
+        "no_procedure",
+        2,
+        "izle",
+    )
+
+
+def test_ambiguous_pack_asks_only_the_urgent_question(db, router):
+    first = add_signal(db, 1)
+    with db.transaction():
+        db.execute("UPDATE signals SET entity = 'payment' WHERE id = %s", (first,))
+    raw = RawRecord(source_id="github:furkankadioglu/efatura", content="g", received_at=T0)
+    insert_raw(db, raw)
+    insert_signal(
+        db,
+        Signal(
+            raw_ref=raw.raw_id,
+            source_id=raw.source_id,
+            source_type="issue_tracker",
+            received_at=T0 + timedelta(hours=1, minutes=1),
+            entity="payment",
+            title="Fatura imzalanamıyor",
+            confidence=1.0,
+            provenance=Provenance(adapter="x", adapter_version="1.0", method="deterministic"),
+        ),
+    )
+    db.commit()
+    group_signals(db)
+
+    run(db, router, FakeLLM(db, "{}"))
 
     (row,) = rows(db)
     assert (row["escalation_reason"], row["pack_method"], row["pack"]) == (
@@ -274,7 +364,7 @@ def test_ambiguous_pack_does_not_call_the_model(db, router):
         "ambiguous",
         None,
     )
-    assert len(row["signal_ids"]) == 2 and row["attempts"] == 0
+    assert len(row["signal_ids"]) == 2 and row["attempts"] == 1
     assert set(row["pack_scores"]) == set(PACK_NAMES)
 
 
@@ -646,7 +736,7 @@ def test_other_escalation_reason_is_kept_with_the_evidence(db, router):
     assert row["suggested_action"] is None
 
 
-def test_uncalled_escalation_records_the_evidence(db, router):
+def test_card_less_escalation_records_the_evidence(db, router):
     user = add_signal(
         db,
         1,
@@ -657,10 +747,10 @@ def test_uncalled_escalation_records_the_evidence(db, router):
         source_type="support_form",
     )
 
-    run(db, router, FakeLLM(db))
+    run(db, router, FakeLLM(db, "{}"))
 
     row = row_of(db, user)
-    assert (row["escalation_reason"], row["attempts"]) == ("no_procedure", 0)
+    assert (row["escalation_reason"], row["attempts"]) == ("no_procedure", 1)
     assert (row["priority"], row["urgency_evidence"]) == ("acil", "unverified")
 
 

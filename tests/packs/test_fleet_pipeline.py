@@ -35,8 +35,9 @@ def router() -> PackRouter:
 
 def _fake_model(settings, prompt, *, max_tokens, response_format):
     """İstemdeki ilk adayı seçer; acil yargısı istenirse hepsine hayır der."""
-    card = re.search(r"\[(FLT-\d\d)\]", prompt).group(1)
-    reply = json.dumps({"signals": ["S1"], "runbook_id": card})
+    found = re.search(r"\[(FLT-\d\d)\]", prompt)
+    # Kart bulunamayan olayda yalnız acil yargısı istenir (kart listesi yoktur).
+    reply = json.dumps({"signals": ["S1"], "runbook_id": found.group(1)} if found else {})
     return Completion(fill_urgent(reply, response_format), "stop", 10, 5, 0.1)
 
 
@@ -62,5 +63,8 @@ def test_all_samples_are_ingested_grouped_and_triaged_with_the_fleet_pack(db, ro
     assert {r.runbook_id for r in results if r.runbook_id} <= {
         c.id for c in load_pack("fleet").runbooks
     }
-    # CRITICAL telemetri kesinti sayılır ve acil çıkar.
-    assert "acil" in {r.priority for r in results}
+    # CRITICAL telemetri kesinti sayılır ve acil çıkar; telemetri makine kaynağı olduğundan
+    # kanıt gerekmez (`machine`) ve yalnız bu yüzden insana yükseltilmez.
+    urgent = [r for r in results if r.priority == "acil"]
+    assert urgent
+    assert "machine" in {r.urgency_evidence for r in urgent}

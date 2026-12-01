@@ -94,10 +94,12 @@ def test_efatura_is_not_presented_as_official():
 
 
 def test_runbooks_stay_short(pack_name):
-    # Triyaj istemi 4096 token bağlama 3 prosedürle sığmalı (karakter sınırı kaba vekildir).
+    # Kart boyu kaba bir tavanla sınırlı kalır. Tavan 600'dü (istem bağlamı için); istem artık
+    # yalnız kart kimliği ve başlığını gösterdiği için 900'e çıkarıldı. Filo kartlarına gündelik
+    # anlatım belirtileri eklendi (2026-12-02).
     for runbook in load_pack(pack_name).runbooks:
         length = len(runbook.title) + sum(map(len, runbook.symptoms)) + len(runbook.action)
-        assert length <= 600, runbook.id
+        assert length <= 900, runbook.id
 
 
 def test_unknown_pack_is_rejected():

@@ -32,6 +32,7 @@ def test_default_adapters_load_the_default_entity_file():
         "vehicle_telemetry",
         "app_log",
         "depot_report",
+        "fleet_support_form",
         "support_form",
         "issue_tracker",
     ]

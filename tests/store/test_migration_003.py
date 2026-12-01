@@ -181,17 +181,6 @@ def test_consistent_rows_are_accepted(db, base, overrides):
         (UNCALLED, {"pack_method": "source"}),
         (UNCALLED, {"attempts": None}),
         (UNCALLED, {"pack_scores": None}),
-        # Modelin "uygun kart yok" seçeneği yok: bu nedenler yalnız çağrısız yazılır.
-        (
-            SUGGESTED,
-            {"status": "escalated", "escalation_reason": "no_procedure"}
-            | {"runbook_id": None, "suggested_action": None},
-        ),
-        (
-            UNCALLED,
-            {"escalation_reason": "ambiguous_pack", "pack_method": "ambiguous"}
-            | {"attempts": 1, "model": "m"},
-        ),
         # Kanıt alanı ancak ve ancak acil öncelikte dolu.
         (SUGGESTED, {"urgency_evidence": None}),
         (SUGGESTED, {"priority": "mudahale"}),

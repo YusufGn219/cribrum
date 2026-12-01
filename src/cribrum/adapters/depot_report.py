@@ -33,6 +33,15 @@ _TITLE_CHARS = 200
 class DepotReportAdapter(Adapter):
     name = "depot_report"
     version = "1.0"
+    source_type = SOURCE_TYPE
+    # "Beklemez" tanımına eklenen, bu biçime özgü ipucu (istem kuralına bkz. `triage.prompt`).
+    # Servis dışı bırakmak tek başına acil değildir (olağan bir müdahaledir); ölçümde bu ifade iki
+    # kaydı yanlışlıkla acil yaptı (2026-12-02).
+    urgent_note = (
+        "Bu kayıt otonom araç filosunun bakım notu. Yolcunun ya da çevredekilerin güvenliğini "
+        "şimdi tehlikeye atan bir durum (fren ya da direksiyon kaybı, çarpma) anlatılıyorsa true; "
+        "arıza giderilmiş, planlı bakım, aşınma ya da yedeği olan bir parça sorunu false."
+    )
 
     def __init__(self, entities: EntityMap) -> None:
         self.entities = entities

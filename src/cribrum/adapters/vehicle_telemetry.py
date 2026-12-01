@@ -5,7 +5,8 @@ Beklenen alanlar: `ts` (saat dilimli ISO 8601), `vehicle_id`, `subsystem`, `even
 (sayı), `zone`. Uygulama logundan farkı: `service` yok, `vehicle_id` ve `subsystem` var; iki
 biçim birbirini tanımaz. Saat dilimi olmayan satır reddedilir.
 
-`CRITICAL` kesinti (`outage`) sayılır: araç ana işlevini yapamıyor.
+`CRITICAL` kesinti (`outage`) sayılır: araç ana işlevini yapamıyor. Fren ve sürüş alt
+sisteminde `ERROR` de kesinti sayılır; diğer alt sistemlerde hata kalır.
 """
 
 from __future__ import annotations
@@ -33,12 +34,17 @@ _LEVEL_KIND = {
     "error": kinds.ERROR,
     "critical": kinds.OUTAGE,
 }
+# Bu alt sistemlerde `ERROR` ana işlevin kaybıdır (araç güvenle durup ilerleyemez): kesinti
+# sayılır, yani acil. Diğer alt sistemlerde `ERROR` hata kalır (müdahale). Ölçümde araçta
+# durma ve fren kayıtlarının ERROR düzeyinde gelip müdahaleye düştüğü görüldü (2026-12-02).
+_SAFETY_CRITICAL = frozenset({"brakes", "drive"})
 _TITLE_CHARS = 200
 
 
 class VehicleTelemetryAdapter(Adapter):
     name = "vehicle_telemetry"
-    version = "1.0"
+    # 1.1: fren ve sürüş alt sisteminde ERROR kesinti sayılır.
+    version = "1.1"
 
     def __init__(self, entities: EntityMap) -> None:
         self.entities = entities
@@ -68,6 +74,10 @@ class VehicleTelemetryAdapter(Adapter):
         if entity == UNKNOWN:
             entity = self.entities.find_in_text(message)
 
+        kind = _LEVEL_KIND[level]
+        if kind == kinds.ERROR and entity in _SAFETY_CRITICAL:
+            kind = kinds.OUTAGE
+
         first_line = message.strip().splitlines()[0][:_TITLE_CHARS]
         return self.build_signal(
             raw,
@@ -76,7 +86,7 @@ class VehicleTelemetryAdapter(Adapter):
             body=message,
             occurred_at=occurred_at,
             entity=entity,
-            kind=_LEVEL_KIND[level],
+            kind=kind,
             attributes={
                 "level": level,
                 "vehicle_id": vehicle_id,

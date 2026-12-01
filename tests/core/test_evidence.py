@@ -26,7 +26,7 @@ def test_window_is_sixty_minutes():
     assert timedelta(minutes=60) == EVIDENCE_WINDOW
 
 
-@pytest.mark.parametrize("source_type", ["app_log", "status_page"])
+@pytest.mark.parametrize("source_type", ["app_log", "status_page", "vehicle_telemetry"])
 def test_urgent_machine_source_needs_no_evidence(source_type):
     signals = [Fact("u"), Fact("m", source_type, "warning")]
 
@@ -35,7 +35,12 @@ def test_urgent_machine_source_needs_no_evidence(source_type):
     assert urgency_evidence(signals, [0, 1], by_code=[0, 1]) == "machine"
 
 
-@pytest.mark.parametrize("source_type", ["app_log", "status_page"])
+def test_depot_report_is_user_text_not_a_machine_source():
+    # Bakım raporu insan yazısıdır: acil olsa da kanıt aranır.
+    assert urgency_evidence([Fact("d", "depot_report", "error")], [0], by_code=[0]) == "unverified"
+
+
+@pytest.mark.parametrize("source_type", ["app_log", "status_page", "vehicle_telemetry"])
 def test_machine_signal_urgent_only_by_the_model_needs_evidence(source_type):
     alone = [Fact("m", source_type, "unknown")]
 

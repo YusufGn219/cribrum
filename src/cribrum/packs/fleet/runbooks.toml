@@ -6,8 +6,11 @@ notice = "Örnek / sentetik prosedür: hayali bir otonom araç filosu için yaz�
 # Eşik (2026-12-01, ölçüm): kartlar ilgisiz metinlerde de yüksek puan alıyor (SaaS ve e-fatura
 # metinlerinde 5.5'e kadar), doğru filo kartlarının en düşüğü 3.54. 3.7 ve altında mevcut
 # kümelerden (60 + 30 + 50 kayıt) bir ilgisiz kayıt filo kartı alıyor; 3.8'den 4.1'e kadar hiçbir
-# kaydın paketi değişmiyor ve 15 örnekten 12'si doğru ele alınıyor (3'ü kartsız kalıp insana
-# gidiyor). Sınır dar: kart ya da bölücü değişirse yeniden ölçülür.
+# kaydın paketi değişmiyor. Sınır dar: kart ya da bölücü değişirse yeniden ölçülür.
+# 2026-12-02: kartlara gündelik anlatım belirtileri eklendi (başka bir ajan yazdı; "gibi",
+# "gidip geliyor" gibi genel kelimeler ölçümde bir SaaS kaydını belirsiz yaptığı için çıkarıldı).
+# Sonuç: eşik 4.0'da kaldı, 140 kaydın hiçbirinin yönlendirmesi değişmedi ve 15 filo örneğinin
+# 15'i de doğru ele alınıyor (öncesinde 12). Örnekleri kartın yazarı da yazdığı için bu iyimserdir.
 min_score = 4.0
 
 # Olayın bu pakete ait olduğunu belirleyen alanlar (aramaya girmez).
@@ -26,6 +29,10 @@ symptoms = [
   "Operatör ekranında araç görüntüsü donuyor ve bağlantı süresi sayacı sıfırlanıyor.",
   "Kayıtlarda heartbeat zaman aşımı ve modem yeniden bağlanma denemeleri art arda görünüyor.",
   "Sahadaki araç, uzaktan müdahale isteğine yanıt vermiyor ve kendi başına yavaşlıyor.",
+  "Araç dondu kaldı, ekran kitlendi, kumandadan komut gitmiyor.",
+  "Operatör ekranında görüntü takıldı, bağlantı koptu diyor, araç kendi kendine yavaşladı.",
+  "Araç bağlantıyı kaybetti, sinyal sürekli kesiliyor, uzaktan kimse müdahale edemiyor.",
+  "Canlı yayın kesildi, kamera görüntüsü kasıyor, kumanda bağlantısı düştü.",
 ]
 action = "Aracın güvenli duruşa geçtiğini ve içinde yolcu olup olmadığını doğrulayın, yolcu varsa sesli hat üzerinden bilgilendirin. Yedek hücresel hatta geçişi deneyin, 3 dakikada toparlanmazsa saha ekibini yönlendirip aracı servis dışı işaretleyin."
 
@@ -36,6 +43,10 @@ symptoms = [
   "Lidar nokta yoğunluğu son bir saatte kademeli olarak düşüyor ve güven skoru uyarı eşiğine yaklaşıyor.",
   "Kamera karelerinde bulanıklık ve yanlış nesne tespiti bildirimleri artıyor.",
   "Araç, açık yolda sebepsiz yere ani yavaşlıyor diye yolcu notları geliyor.",
+  "Araç boş yolda durup dururken fren yapıyor, yolcular korktu.",
+  "Aracın gözü kör olmuş, olmayan engeli görüp duruyor.",
+  "Kamera merceği kirli ya da buğulu, görüntü bulanık, yanlış cisim algılıyor.",
+  "Radar ve lidar verisi seyrekleşti, sensör sağlıksız görünüyor, araç şaşkın.",
 ]
 action = "Etkilenen aracın hızını sınırlayan algı bozulma modunu açın ve bir sonraki durakta depoya çekin. Depoda sensör merceğini ve gövdeyi inceleyip kalibrasyon testini çalıştırın, geçmezse sensörü değiştirin."
 
@@ -46,6 +57,10 @@ symptoms = [
   "Araç minimum riskli duruş modunu etkinleştirdi ve dörtlüleri yanıyor.",
   "Yolcu, aracın yolun ortasında durduğunu ve kimsenin bilgi vermediğini söylüyor.",
   "Telemetride hız sıfır, hata kodu etkin ve kapı kilidi açık görünüyor.",
+  "Araç yolda kaldı, hiç kıpırdamıyor, dörtlüleri yanıyor.",
+  "Yolun ortasında duran araca arkadan gelenler korna çalıyor, kimse bir şey demiyor.",
+  "Araç emniyetli duruşa geçti, hız sıfır, yolcular içeride bekliyor.",
+  "Araç şeritte durdu, kapıları açık, yolcu inmeli mi bilmiyor.",
 ]
 action = "Yolcu varsa sesli hatla sakin kalmasını ve emniyet kemerini çıkarmamasını söyleyin, aracın şeridini ve konumunu doğrulayıp trafik kontrol ekibini ve çekiciyi yönlendirin. Güvenli alana ulaşmadan kapıları açmayın, kök neden bulunana kadar aracı servise vermeyin."
 
@@ -56,6 +71,10 @@ symptoms = [
   "Araç haritadaki şeridin yaklaşık bir metre yanında görünüyor ve konum belirsizliği artıyor.",
   "Aynı noktada GNSS ile harita eşleşme farkı sürekli büyüyor.",
   "Araç depo çıkışında doğru kapıyı bulamayıp yavaşça yön değiştirmeye çalışıyor.",
+  "Araç şeridi şaşırdı, sağa doğru kayıyor, harita ile uyuşmuyor.",
+  "Araç nerede olduğunu kaybetti, GPS konumu haritada yanlış yerde görünüyor.",
+  "Depodan çıkarken kapıyı bulamadı, olduğu yerde dönüp duruyor.",
+  "Harita üzerindeki nokta yolun kenarına kaymış, şerit çizgisini tutturamıyor.",
 ]
 action = "Aracı manuel moda alıp güvenli bir noktada durdurun ve harita sürümünü ile GNSS düzeltme servisinin durumunu kontrol edin. Sorun aynı bölgedeki diğer araçlarda da varsa o bölgeyi geçici olarak yasaklı alan ilan edin ve harita ekibine bildirin."
 
@@ -66,6 +85,10 @@ symptoms = [
   "İvmeölçer eşik üstü darbe kaydetti ve araç olay kaydını otomatik kilitledi.",
   "Saha görevlisi aracın yan paneline başka bir aracın dokunduğunu bildiriyor.",
   "Yolcu çarpma sesi duyduğunu ve bir yolcunun omzunu tuttuğunu söylüyor.",
+  "Çarptı! Aracın yanına başka bir araç sürtüp geçti, gürültü geldi.",
+  "Bisikletli ile yaya aracın önüne atıldı, sarsıldık, darbe oldu.",
+  "Kaza oldu galiba, sert bir tak sesi geldi, yolcu omzunu tutuyor.",
+  "Araçta çizik ve ezik var, tampona vurulmuş, kaza tutanağı gerekiyor.",
 ]
 action = "Aracı durdurup yolcu ve çevredekilerin güvenliğini sağlayın, gerekirse acil yardımı arayın. Olay kaydını silinmeyecek şekilde dondurun, fotoğraf ve konum alıp aracı servis dışı bırakın ve güvenlik sorumlusunu bilgilendirin."
 
@@ -76,5 +99,9 @@ symptoms = [
   "Şarj yüzde onun altına indi ve kalan menzil tahmini güzergah için yetersiz.",
   "Araç şarj istasyonuna yönelme isteğini yineliyor ve güç sınırlama uyarısı veriyor.",
   "Hücre sıcaklığı farkı büyüdü ve şarj düşüşü beklenenden hızlı.",
+  "Şarj bitti, araç yolda kaldı, hedefe yetmeyecek.",
+  "Pil bitmek üzere, yüzde beş kaldı, araç acil şarja gitmek istiyor.",
+  "Akü çok çabuk boşalıyor, pil ısındı, gösterge hızla düşüyor.",
+  "Araç yavaşladı, güç kısıtlama uyarısı verdi, şarj noktasına dönmek istiyor.",
 ]
 action = "Yolcu almayı durdurun, aracı en yakın boş şarj noktasına yönlendirin ve klima gibi yükleri kısıtlayın. Menzil yetmiyorsa aracı güvenli bir yere park ettirip mobil şarj ekibini çağırın."

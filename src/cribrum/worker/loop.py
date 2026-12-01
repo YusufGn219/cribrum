@@ -57,6 +57,7 @@ import psycopg
 from psycopg.conninfo import conninfo_to_dict
 from psycopg.pq import TransactionStatus
 
+from cribrum.adapters import urgent_note_resolver
 from cribrum.config import LLMSettings, Settings, WorkerSettings
 from cribrum.core.adapter import Adapter
 from cribrum.core.entities import EntityMap
@@ -193,6 +194,7 @@ class Worker:
         self.llm = llm
         self.inbox = inbox
         self.adapters = adapters
+        self.urgent_note = urgent_note_resolver(adapters)
         self.router = router
         self.rules = rules
         self.entities = entities
@@ -657,6 +659,7 @@ class Worker:
                     self.llm,
                     rules=self.rules,
                     complete_fn=self._call_model,
+                    urgent_note=self.urgent_note,
                 )
             )
         except (LLMError, TriageStoppedError) as exc:

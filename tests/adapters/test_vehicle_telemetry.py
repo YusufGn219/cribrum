@@ -63,6 +63,27 @@ def test_level_gives_the_kind(level, kind):
     assert run(line(level=level)).signal.kind == kind
 
 
+@pytest.mark.parametrize("subsystem", ["brakes", "drive"])
+def test_error_in_a_safety_critical_subsystem_is_an_outage(subsystem):
+    assert run(line(subsystem=subsystem, level="ERROR")).signal.kind == "outage"
+    # Alt sistem adı tanınmıyorsa mesajdan çözülen varlık da aynı kuralı alır.
+    word = {"brakes": "fren", "drive": "sürüş"}[subsystem]
+    assert (
+        run(line(subsystem="x9", level="ERROR", message=f"{word} hatası")).signal.kind == "outage"
+    )
+
+
+@pytest.mark.parametrize("subsystem", ["brakes", "drive"])
+def test_lower_levels_in_a_safety_critical_subsystem_keep_their_kind(subsystem):
+    assert run(line(subsystem=subsystem, level="WARN")).signal.kind == "warning"
+    assert run(line(subsystem=subsystem, level="INFO")).signal.kind == "info"
+
+
+@pytest.mark.parametrize("subsystem", ["teleop", "perception", "localization", "power"])
+def test_error_elsewhere_stays_an_error(subsystem):
+    assert run(line(subsystem=subsystem, level="ERROR")).signal.kind == "error"
+
+
 def test_entity_comes_from_the_subsystem_then_from_the_text():
     assert run(line(subsystem="perception")).signal.entity == "perception"
     # Alt sistem adı tanınmıyorsa mesajdaki ad aranır; yoksa bilinmez.

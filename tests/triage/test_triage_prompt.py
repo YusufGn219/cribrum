@@ -302,3 +302,35 @@ def test_urgency_judgement_is_read_only_when_asked():
 
     assert parse_answer(text, (), ("S1",)).urgent == {"S1": True}
     assert parse_answer(text).urgent == {}
+
+
+def test_urgent_prompt_has_no_cards_and_asks_only_user_text():
+    from cribrum.triage.prompt import build_urgent_prompt
+
+    machine = signal(1, source_type="app_log")
+    user = signal(2, source_type="support_form", kind="complaint")
+
+    prompt = build_urgent_prompt([machine, user])
+
+    assert prompt is not None and prompt.urgent_only
+    assert "Kartlar:" not in prompt.text and "runbook_id" not in prompt.text
+    assert prompt.urgent_aliases == ("S2",)
+    assert prompt.kind_aliases == ()
+    assert prompt.text.count("<sinyaller>") == 2 and prompt.text.count("</sinyaller>") == 1
+
+
+def test_urgent_prompt_is_none_without_user_text():
+    from cribrum.triage.prompt import build_urgent_prompt
+
+    assert build_urgent_prompt([signal(1, source_type="app_log")]) is None
+
+
+def test_urgent_only_schema_and_answer_have_no_card_fields():
+    schema = response_schema((), ("S1",), urgent_only=True)["json_schema"]["schema"]
+
+    assert list(schema["properties"]) == ["urgent"] and schema["required"] == ["urgent"]
+    ok = parse_answer('{"urgent": {"S1": true}}', (), ("S1",), urgent_only=True)
+    assert ok is not None and ok.urgent == {"S1": True} and ok.runbook_id == ""
+    assert parse_answer("{}", (), ("S1",), urgent_only=True) is None
+    assert parse_answer('{"urgent": {"S2": true}}', (), ("S1",), urgent_only=True) is None
+    assert parse_answer('{"urgent": {"S1": "evet"}}', (), ("S1",), urgent_only=True) is None

@@ -19,9 +19,10 @@ from cribrum.triage import PackRouter
 
 RECEIVED = datetime(2026, 12, 1, 9, 0, tzinfo=UTC)
 SRC = Path(__file__).resolve().parents[2] / "src" / "cribrum"
-# Eşiğin altında kalan örnekler (ölçüm 2026-12-01): kart yok, insana gider. Yeni bir örnek bu
-# listeye girerse kart ya da eşik gözden geçirilmelidir.
-BELOW_THRESHOLD = {4, 6, 10}
+# Eşiğin altında kalan örnekler: kart yok, insana gider. 2026-12-01'de {4, 6, 10} idi; kartlara
+# gündelik anlatım belirtileri eklenince (2026-12-02) boşaldı. Yeni bir örnek bu listeye girerse
+# kart ya da eşik gözden geçirilmelidir.
+BELOW_THRESHOLD: set[int] = set()
 
 
 @pytest.fixture(scope="module")
@@ -107,4 +108,8 @@ def test_the_core_does_not_know_the_fleet_pack():
         text = path.read_text(encoding="utf-8")
 
         assert "fleet" not in text.lower(), path.name
-        assert "vehicle_telemetry" not in text and "depot_report" not in text, path.name
+        assert "depot_report" not in text, path.name
+        # `vehicle_telemetry` genel bir makine kaynağı türüdür (`app_log` gibi); çekirdekte yalnız
+        # kanıt kuralının makine kaynağı listesinde geçer (2026-12-01 kararı).
+        if path.name != "evidence.py":
+            assert "vehicle_telemetry" not in text, path.name

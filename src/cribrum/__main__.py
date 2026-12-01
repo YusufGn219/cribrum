@@ -58,7 +58,7 @@ from psycopg.conninfo import conninfo_to_dict
 from pydantic import ValidationError
 
 from cribrum import __version__
-from cribrum.adapters import default_adapters
+from cribrum.adapters import default_adapters, urgent_note_resolver
 from cribrum.config import LLMSettings, Settings, load_llm_settings, load_settings
 from cribrum.core.priority import PRIORITIES, PriorityRules
 from cribrum.core.privacy import mask_markdown
@@ -467,6 +467,7 @@ def _triage(
                 forced_pack=forced_pack,
                 use_source_labels=use_source_labels,
                 rules=rules,
+                urgent_note=urgent_note_resolver(default_adapters()),
             )
             for number, outcome in enumerate(outcomes, start=1):
                 position = f"[{number}/{len(incidents)}]"

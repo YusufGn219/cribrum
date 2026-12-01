@@ -10,13 +10,14 @@ import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 
+from cribrum.adapters import default_adapters, urgent_note_resolver
 from cribrum.config import LLMSettings
 from cribrum.core.priority import PriorityRules
 from cribrum.evaluation.records import EvalRecord
 from cribrum.llm import Completion, LLMError
 from cribrum.packs import PACK_NAMES, load_pack
 from cribrum.triage import PackRouter
-from cribrum.triage.prompt import build_prompt, response_schema
+from cribrum.triage.prompt import NoteFor, build_prompt, build_urgent_prompt, response_schema
 from cribrum.triage.run import Complete, is_request_error, triage_signals
 
 # Kartın saklandığı ve operatöre gösterildiği durumlar.
@@ -50,6 +51,7 @@ def predict(
 ) -> list[Prediction]:
     """İsteğe özgü model hatası o kaydı `model_error` yapar; sunucu hatası koşuyu durdurur."""
     route, rules = router().route, PriorityRules.load()
+    urgent_note = urgent_note_resolver(default_adapters())
     predictions = []
     for record in records:
         routing = route([record.signal])
@@ -61,6 +63,7 @@ def predict(
                 llm,
                 rules=rules,
                 complete_fn=complete_fn,
+                urgent_note=urgent_note,
             )
         except LLMError as exc:
             if not is_request_error(exc):
@@ -86,22 +89,33 @@ def predict(
     return predictions
 
 
-def export_prompts(records: Sequence[EvalRecord]) -> list[dict[str, object]]:
-    """Modelin çağrılacağı kayıtların istemi ve istenen JSON şeması."""
+def export_prompts(
+    records: Sequence[EvalRecord], note_for: NoteFor | None = None
+) -> list[dict[str, object]]:
+    """Modelin çağrılacağı kayıtların istemi ve istenen JSON şeması.
+
+    Kartı bulunamayan kayıtta (aday yok ya da paket belirsiz) yalnız acil yargısı istenir;
+    kullanıcı yazısı değilse hiç istem yoktur. `note_for` yoksa adaptörlerin ipuçları kullanılır
+    (ipucunun etkisini ölçmek için boş çözücü verilebilir)."""
     route = router().route
+    note = note_for or urgent_note_resolver(default_adapters())
     out = []
     for record in records:
         routing = route([record.signal])
         if routing.method == "ambiguous" or not routing.candidates:
-            continue
-        prompt = build_prompt([record.signal], [match.runbook for match in routing.candidates])
+            prompt = build_urgent_prompt([record.signal], note)
+            if prompt is None:
+                continue
+        else:
+            cards = [match.runbook for match in routing.candidates]
+            prompt = build_prompt([record.signal], cards, note)
         out.append(
             {
                 "issue": record.issue,
                 "prompt": prompt.text,
-                "schema": response_schema(prompt.kind_aliases, prompt.urgent_aliases)[
-                    "json_schema"
-                ]["schema"],
+                "schema": response_schema(
+                    prompt.kind_aliases, prompt.urgent_aliases, prompt.urgent_only
+                )["json_schema"]["schema"],
             }
         )
     return out

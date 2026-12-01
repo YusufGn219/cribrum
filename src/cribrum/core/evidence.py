@@ -4,8 +4,9 @@ Kullanıcı yazısı kandırılabilir (ör. "sistem tamamen çöktü" yazan form
 müdahaleye düşmeden kalmamalıdır: kanıt yoksa öncelik DÜŞMEZ, olay doğrulanmamış diye
 insana yükseltilir.
 
-- Makine kaynağı: `source_type` `app_log` ya da `status_page`. Diğer her kaynak türü
-  (`support_form`, `issue_tracker`, tanınmayan ad) kullanıcı yazısıdır.
+- Makine kaynağı: `source_type` `app_log`, `status_page` ya da `vehicle_telemetry` (aracın
+  kendi kaydı). Diğer her kaynak türü (`support_form`, `issue_tracker`, tanınmayan ad)
+  kullanıcı yazısıdır.
 - Bir makine kaynağı sinyali acil düzeyine kod kurallarıyla (kaynağın söylediği tür ya da
   ifade tabanı) ulaştıysa: `machine`.
 - Aksi halde (yalnız kullanıcı yazısı acil diyorsa ya da makine sinyalinin acilliği yalnız
@@ -28,7 +29,7 @@ from typing import Literal, Protocol
 
 from cribrum.core import kinds
 
-MACHINE_SOURCE_TYPES = frozenset({"app_log", "status_page"})
+MACHINE_SOURCE_TYPES = frozenset({"app_log", "status_page", "vehicle_telemetry"})
 EVIDENCE_KINDS = frozenset({kinds.OUTAGE, kinds.DEGRADATION, kinds.ERROR})
 # Ayar sabiti: kullanıcı sinyalinden en çok bu kadar önce ya da sonra gelen makine
 # bildirimi kanıt sayılır.
