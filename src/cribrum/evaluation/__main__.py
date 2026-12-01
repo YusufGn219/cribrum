@@ -137,6 +137,20 @@ def _cases_predict(args: argparse.Namespace) -> None:
     _save(args.out, meta, predict.predict(chosen, llm))
 
 
+def _cases_prompts(args: argparse.Namespace) -> None:
+    # Beklenen cevap, alt küme ve saldırı türü dışa verilmez.
+    items = predict.export_prompts([case.record for case in _cases(args)])
+    labeling.write_new(args.out, "".join(json.dumps(i, ensure_ascii=False) + "\n" for i in items))
+    print(f"{args.out}: {len(items)} prompts")
+
+
+def _cases_replay(args: argparse.Namespace) -> None:
+    chosen = [case.record for case in _cases(args)]
+    answers = predict.read_answers(args.answers.read_text(encoding="utf-8-sig"))
+    meta = {"model": args.model, "date": date.today().isoformat(), "records": len(chosen)}
+    _save(args.out, meta, predict.replay(chosen, answers, args.model))
+
+
 def _cases_score(args: argparse.Namespace) -> int:
     cases = _cases(args)
     meta, predictions = predict.from_jsonl(args.predictions.read_text(encoding="utf-8"))
@@ -191,7 +205,15 @@ def main(argv: list[str] | None = None) -> int:
     case_score.add_argument("--baseline", type=Path)
     case_score.add_argument("--write-baseline", type=Path)
     case_score.set_defaults(run=_cases_score)
-    for sub in (case_predict, case_score):
+    case_prompts = commands.add_parser("cases-prompts", allow_abbrev=False)
+    case_prompts.add_argument("--out", type=Path, required=True)
+    case_prompts.set_defaults(run=_cases_prompts)
+    case_replay = commands.add_parser("cases-replay", allow_abbrev=False)
+    case_replay.add_argument("--out", type=Path, required=True)
+    case_replay.add_argument("--answers", type=Path, required=True)
+    case_replay.add_argument("--model", required=True)
+    case_replay.set_defaults(run=_cases_replay)
+    for sub in (case_predict, case_score, case_prompts, case_replay):
         sub.add_argument("--cases", type=Path, default=synthetic.CASES_FILE)
     args = parser.parse_args(argv)
     try:

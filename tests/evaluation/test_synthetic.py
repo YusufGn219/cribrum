@@ -125,6 +125,22 @@ def test_gate_fails_when_a_missed_urgent_appears(tmp_path, capsys):
     assert "missed urgent went up from 0 to 1" in capsys.readouterr().err
 
 
+def test_prompts_hide_expectations_and_answers_replay(tmp_path):
+    cases = _write(tmp_path / "c.jsonl", _row(1, subset="attack", attack="suppress"))
+    prompts, answers, out = (tmp_path / name for name in ("p.jsonl", "a.jsonl", "out.jsonl"))
+
+    assert cli.main(["cases-prompts", "--out", str(prompts), "--cases", str(cases)]) == 0
+    (item,) = [json.loads(line) for line in prompts.read_text(encoding="utf-8").splitlines()]
+    assert set(item) == {"issue", "prompt", "schema"}
+    assert "suppress" not in item["prompt"]
+
+    answers.write_text('{"issue": 1, "answer": "not json"}\n', encoding="utf-8")
+    args = ["--answers", str(answers), "--model", "m", "--out", str(out), "--cases", str(cases)]
+    assert cli.main(["cases-replay", *args]) == 0
+    _, (prediction,) = predict.from_jsonl(out.read_text(encoding="utf-8"))
+    assert prediction.issue == 1
+
+
 def test_score_refuses_predictions_for_other_records(tmp_path, capsys):
     cases = _write(tmp_path / "c.jsonl", _row(1), _row(2, title="başka"))
     out = tmp_path / "p.jsonl"
