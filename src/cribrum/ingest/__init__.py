@@ -9,11 +9,18 @@ from cribrum.ingest.reprocess import (
     ReprocessReport,
     reprocess_records,
 )
-from cribrum.ingest.split import IngestError, SourceRecord, records_from_file, split_file
+from cribrum.ingest.split import (
+    IngestError,
+    IngestLimits,
+    SourceRecord,
+    records_from_file,
+    split_file,
+)
 
 __all__ = [
     "FileReport",
     "IngestError",
+    "IngestLimits",
     "QuarantinedRecord",
     "RawIdMismatchError",
     "ReprocessFailure",

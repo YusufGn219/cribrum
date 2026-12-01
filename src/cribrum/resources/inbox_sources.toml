@@ -1,0 +1,14 @@
+# Giriş klasörü eşlemesi (`cribrum worker`): alt klasör adı = kaynak kimliği (source_id).
+#
+# Dosyayı giriş klasöründeki (varsayılan data/raw/inbox/<ortam>, ör. data/raw/inbox/prod) bu
+# adlı alt klasöre bırakın; işçi onu bu kaynak kimliğiyle yükler. Kaynak kimliğinde ':' ve '/' olabilir, klasör adında olamaz.
+#
+# Klasör adı kuralı: harf ya da rakamla başlar; yalnız ASCII harf, rakam, '.', '-', '_';
+# en çok 64 karakter. '_' ya da '.' ile başlayan adlar işçinin kendi klasörleridir.
+# Büyük-küçük harf farkıyla aynı olan iki ad olamaz (Windows ayırt etmez).
+#
+# Kendi eşlemeniz için bu dosyayı kopyalayıp CRIBRUM_INBOX_SOURCES ile yolunu verin.
+# Değişiklik işçi yeniden başlatılınca geçerli olur.
+
+[sources]
+efatura = "github:furkankadioglu/efatura"

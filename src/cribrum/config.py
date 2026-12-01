@@ -19,6 +19,20 @@ LLM sunucusu (veritabanı ayarlarından ayrı okunur, `load_llm_settings`):
 - `CRIBRUM_LLM_MODEL`: sunucudaki model adı.
 - `CRIBRUM_LLM_TIMEOUT_SECONDS`: her ağ işlemi için süre sınırı.
 Verilmeyen değişken varsayılanı alır; verilip boş bırakılan reddedilir.
+
+Sürekli çalışan işçi (`cribrum worker`, `load_worker_settings`):
+- `CRIBRUM_INBOX_DIR`: giriş klasörü; varsayılan `<CRIBRUM_DATA_DIR>/raw/inbox/<ortam>` (git
+  dışı; dev ve prod ayrı klasördür, biri ötekinin dosyasını almaz).
+- `CRIBRUM_INBOX_SOURCES`: alt klasör adı -> kaynak kimliği eşleme dosyası (TOML);
+  verilmezse pakettekiler (`cribrum/resources/inbox_sources.toml`).
+- `CRIBRUM_WORKER_POLL_SECONDS`: boştayken iki yoklama arası süre.
+- `CRIBRUM_INBOX_SETTLE_SECONDS`: dosya en son bu kadar önce değişmişse alınır (yazım bitti).
+- `CRIBRUM_INBOX_MAX_FILE_MB` (20), `CRIBRUM_INBOX_MAX_RECORDS` (50 000),
+  `CRIBRUM_INBOX_MAX_TEXT_MB` (100; dosyadan çıkan kayıtların toplam metni, karakter olarak:
+  CSV başlığı her kayda eklenir): sınırı aşan dosya okunmadan ya da kayıtları üretilmeden
+  `_failed`'e gider. 1 MB = 1 048 576 (bayt ya da karakter). Yalnız işçi uygular; elle
+  `cribrum ingest` uygulamaz.
+Aynı kural: verilmeyen varsayılanı alır, verilip boş ya da geçersiz olan reddedilir.
 """
 
 from __future__ import annotations
@@ -48,6 +62,20 @@ DEFAULT_LLM_BASE_URL = "http://localhost:8000/v1"
 DEFAULT_LLM_MODEL = "cyankiwi/Qwen3.5-2B-AWQ-BF16-INT8"
 DEFAULT_LLM_TIMEOUT_SECONDS = 60.0
 MAX_LLM_TIMEOUT_SECONDS = 3600.0
+
+DEFAULT_INBOX_SUBDIR = Path("raw") / "inbox"
+DEFAULT_WORKER_POLL_SECONDS = 5.0
+MIN_WORKER_POLL_SECONDS = 0.1
+MAX_WORKER_POLL_SECONDS = 3600.0
+DEFAULT_INBOX_SETTLE_SECONDS = 5.0
+MAX_INBOX_SETTLE_SECONDS = 3600.0
+DEFAULT_INBOX_MAX_FILE_MB = 20.0
+MAX_INBOX_MAX_FILE_MB = 1024.0
+DEFAULT_INBOX_MAX_RECORDS = 50_000
+MAX_INBOX_MAX_RECORDS = 10_000_000
+DEFAULT_INBOX_MAX_TEXT_MB = 100.0
+MAX_INBOX_MAX_TEXT_MB = 4096.0
+_MB = 1024 * 1024
 
 
 def database_name(url: str) -> str:
@@ -168,6 +196,100 @@ def _llm_base_url(url: str) -> str:
     if "@" in parts.netloc or "?" in url or "#" in url:
         raise error
     return url.rstrip("/")
+
+
+@dataclass(frozen=True)
+class WorkerSettings:
+    inbox_dir: Path
+    # `None`: paketteki eşleme dosyası.
+    sources_file: Path | None
+    poll_seconds: float
+    settle_seconds: float
+    # Bırakılan dosyanın sınırları (`ingest.IngestLimits`).
+    max_file_bytes: int = int(DEFAULT_INBOX_MAX_FILE_MB * _MB)
+    max_records: int = DEFAULT_INBOX_MAX_RECORDS
+    max_text_chars: int = int(DEFAULT_INBOX_MAX_TEXT_MB * _MB)
+
+
+def load_worker_settings(
+    settings: Settings, environ: Mapping[str, str] | None = None
+) -> WorkerSettings:
+    """İşçi ayarlarını okur; varsayılan giriş klasörü veri klasörü ve ortamdan gelir."""
+    source = os.environ if environ is None else environ
+
+    def path(name: str) -> Path | None:
+        if name not in source:
+            return None
+        value = source[name].strip()
+        if not value:
+            raise ValueError(f"Invalid {name}: it is set but empty")
+        return Path(value)
+
+    inbox = path("CRIBRUM_INBOX_DIR") or settings.data_dir / DEFAULT_INBOX_SUBDIR / settings.env
+    return WorkerSettings(
+        inbox_dir=inbox,
+        sources_file=path("CRIBRUM_INBOX_SOURCES"),
+        poll_seconds=_seconds(
+            source,
+            "CRIBRUM_WORKER_POLL_SECONDS",
+            DEFAULT_WORKER_POLL_SECONDS,
+            MIN_WORKER_POLL_SECONDS,
+            MAX_WORKER_POLL_SECONDS,
+        ),
+        settle_seconds=_seconds(
+            source,
+            "CRIBRUM_INBOX_SETTLE_SECONDS",
+            DEFAULT_INBOX_SETTLE_SECONDS,
+            0.0,
+            MAX_INBOX_SETTLE_SECONDS,
+        ),
+        max_file_bytes=_megabytes(
+            source, "CRIBRUM_INBOX_MAX_FILE_MB", DEFAULT_INBOX_MAX_FILE_MB, MAX_INBOX_MAX_FILE_MB
+        ),
+        max_records=_count(
+            source, "CRIBRUM_INBOX_MAX_RECORDS", DEFAULT_INBOX_MAX_RECORDS, MAX_INBOX_MAX_RECORDS
+        ),
+        max_text_chars=_megabytes(
+            source, "CRIBRUM_INBOX_MAX_TEXT_MB", DEFAULT_INBOX_MAX_TEXT_MB, MAX_INBOX_MAX_TEXT_MB
+        ),
+    )
+
+
+def _seconds(
+    source: Mapping[str, str], name: str, default: float, low: float, high: float
+) -> float:
+    raw = source.get(name, str(default))
+    try:
+        value = float(raw)
+    except ValueError:
+        value = math.nan
+    # `nan` her karşılaştırmada yanlış döner, `inf` üst sınıra takılır.
+    if not low <= value <= high:
+        raise ValueError(f"Invalid {name} {raw!r}; expected a number from {low:g} to {high:g}")
+    return value
+
+
+def _megabytes(source: Mapping[str, str], name: str, default: float, high: float) -> int:
+    """MB (1 MB = 1 048 576) cinsinden pozitif sayı; bayt (ya da karakter) sayısı döner."""
+    raw = source.get(name, str(default))
+    try:
+        value = float(raw)
+    except ValueError:
+        value = math.nan
+    if not 0 < value <= high or int(value * _MB) < 1:
+        raise ValueError(f"Invalid {name} {raw!r}; expected a number above 0 and at most {high:g}")
+    return int(value * _MB)
+
+
+def _count(source: Mapping[str, str], name: str, default: int, high: int) -> int:
+    raw = source.get(name, str(default))
+    try:
+        value = int(raw)
+    except ValueError:
+        value = 0
+    if not 1 <= value <= high:
+        raise ValueError(f"Invalid {name} {raw!r}; expected a whole number from 1 to {high}")
+    return value
 
 
 def load_test_database_url(environ: Mapping[str, str] | None = None) -> str:

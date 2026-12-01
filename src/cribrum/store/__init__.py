@@ -1,10 +1,23 @@
 """Postgres deposu: şema göçleri; ham kayıt, sinyal, karantina, olay, triyaj ve geri bildirim
-okuma-yazma."""
+okuma-yazma; sürekli çalışan işçilerin süreli sahiplenmesi."""
 
 from __future__ import annotations
 
 from cribrum.core.evidence import UrgencyEvidence
 from cribrum.core.priority import Priority, PrioritySource
+from cribrum.store.claims import (
+    FailOutcome,
+    IncidentClaim,
+    QuarantineClaim,
+    claim_incidents,
+    claim_quarantine,
+    complete_incident_claim,
+    complete_quarantine_claim,
+    fail_incident_claim,
+    fail_quarantine_claim,
+    release_incident_claim,
+    release_quarantine_claim,
+)
 from cribrum.store.migrations import SchemaOutdatedError, ensure_current, migrate, pending
 from cribrum.store.repository import (
     Candidate,
@@ -48,13 +61,16 @@ from cribrum.store.repository import (
 __all__ = [
     "Candidate",
     "EscalationReason",
+    "FailOutcome",
     "Feedback",
     "FeedbackVerdict",
+    "IncidentClaim",
     "IncidentSignal",
     "PackMethod",
     "PendingIncident",
     "Priority",
     "PrioritySource",
+    "QuarantineClaim",
     "QuarantinedRecord",
     "RowCounts",
     "SavedTriage",
@@ -64,9 +80,15 @@ __all__ = [
     "TriageStatus",
     "TriageSummary",
     "UrgencyEvidence",
+    "claim_incidents",
+    "claim_quarantine",
+    "complete_incident_claim",
+    "complete_quarantine_claim",
     "count_rows",
     "delete_incidents",
     "ensure_current",
+    "fail_incident_claim",
+    "fail_quarantine_claim",
     "find_corroborated_elsewhere",
     "insert_incident",
     "insert_quarantine",
@@ -83,6 +105,8 @@ __all__ = [
     "migrate",
     "pending",
     "read_unresolved_quarantine",
+    "release_incident_claim",
+    "release_quarantine_claim",
     "resolve_quarantine",
     "save_feedback",
     "save_llm_fallback_signal",

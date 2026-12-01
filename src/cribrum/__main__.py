@@ -26,6 +26,10 @@
   (kaydı yazılmayan) olay varsa 3; atlanan olayın yalnız kimliği yazdırılır. Sunucu çapındaki
   model hatasında, art arda çok sayıda atlamada ya da veritabanı hatasında durur (1):
   kaydedilen sonuçlar kalır, diğer olaylar beklemededir.
+- `cribrum worker [--once]`: sürekli çalışan işçi (`cribrum.worker`). Giriş klasörüne
+  bırakılan dosyaları yükler, karantinaya LLM yedeğini uygular, gruplar ve triyaj eder;
+  durdurulana dek çalışır. `--once`: hazır işler bitince çıkar (0; model kullanılamadıysa 3;
+  veritabanına ulaşılamadıysa 1). Elle komutların davranışı değişmez.
 
 Çıkış kodu:
 - 0 başarılı.
@@ -82,6 +86,7 @@ from cribrum.store import (
     save_feedback,
 )
 from cribrum.triage import Outcome, PackRouter, Skipped, TriageStoppedError, triage_incidents
+from cribrum.worker import run_worker
 
 CONNECT_TIMEOUT_SECONDS = 10
 MAX_TRIAGE_LIMIT = 1_000_000
@@ -244,6 +249,41 @@ def build_parser() -> argparse.ArgumentParser:
     )
     search.add_argument("--pack", required=True, choices=PACK_NAMES, help="procedure pack")
     search.add_argument("text", metavar="TEXT", help="text to search for")
+
+    worker = commands.add_parser(
+        "worker",
+        help="run continuously: watch the inbox, load, fall back, group and triage",
+        description=(
+            "Run until stopped (Ctrl+C or SIGTERM). Files dropped into a source folder of the "
+            "inbox are loaded with that folder's source id, then moved to _done (or _failed, "
+            "with the reason in a .error.txt file next to it); nothing is deleted or "
+            "overwritten. Files in folders without a mapping, or in the inbox root, stay in "
+            "place and are reported once. Quarantined records go to the model fallback, "
+            "signals are grouped and pending incidents are triaged, one claimed item at a "
+            "time, so several workers can run side by side. When the model server is down, "
+            "model work is retried with growing pauses while files and grouping continue; a "
+            "lost database connection is reopened. Record content is never logged. "
+            "Settings: CRIBRUM_INBOX_DIR (default <CRIBRUM_DATA_DIR>/raw/inbox/<env>, so dev "
+            "and prod never share a folder), "
+            "CRIBRUM_INBOX_SOURCES (folder -> source id TOML; default: the packaged map), "
+            "CRIBRUM_WORKER_POLL_SECONDS (default 5), CRIBRUM_INBOX_SETTLE_SECONDS (a file "
+            "is taken when it has not changed for this long; default 5), "
+            "CRIBRUM_INBOX_MAX_FILE_MB (default 20), CRIBRUM_INBOX_MAX_RECORDS (default 50000) "
+            "and CRIBRUM_INBOX_MAX_TEXT_MB (total text of a file's records, 1 MB = 1048576 "
+            "characters; a CSV header counts once per record; default 100): a file over a "
+            "limit goes to _failed without being loaded. Links and junctions in the inbox are "
+            "not followed. A file whose load did not finish 3 times (the worker stopped or "
+            "failed) goes to _failed. These limits do not apply to 'cribrum ingest'. "
+            "The database and model settings also apply. "
+            "Exit code: 0 stopped cleanly, 1 failure (with --once also "
+            "an unreachable database), 2 usage or settings, 3 with --once: the model was "
+            "not available, model work was left for later."
+        ),
+        allow_abbrev=False,
+    )
+    worker.add_argument(
+        "--once", action="store_true", help="process what is ready now, then exit (for testing)"
+    )
     return parser
 
 
@@ -288,6 +328,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
     if args.command == "db":
         return _migrate(settings)
+    if args.command == "worker":
+        return run_worker(settings, once=args.once)
     if args.command == "reprocess":
         return _reprocess(settings, llm_settings, args.limit)
     if args.command == "feedback":

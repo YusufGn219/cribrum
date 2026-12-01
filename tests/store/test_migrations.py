@@ -18,6 +18,7 @@ def test_known_migrations_are_in_order():
         "002_incidents.sql",
         "003_triage_results.sql",
         "004_feedback.sql",
+        "005_work_claims.sql",
     ]
 
 
@@ -42,7 +43,8 @@ def test_migrate_is_durable_and_leaves_the_connection_idle(empty_db, db_url, aut
         ensure_current(other)
         assert other.info.transaction_status == TransactionStatus.IDLE
         expected = {"raw_records", "signals", "quarantine", "incidents", "schema_migrations"}
-        assert expected | {"triage_results", "triage_feedback"} <= _tables(other)
+        later = {"triage_results", "triage_feedback", "quarantine_claims", "triage_claims"}
+        assert expected | later <= _tables(other)
 
 
 def test_second_migrate_does_nothing(db):
@@ -92,6 +94,39 @@ def test_failing_migration_leaves_nothing_behind(empty_db, monkeypatch):
 
     assert empty_db.info.transaction_status == TransactionStatus.IDLE
     assert _tables(empty_db) == set()
+
+
+def test_a_held_lock_ends_in_an_error_instead_of_waiting_forever(empty_db, db_url, monkeypatch):
+    assert migrations_module.LOCK_TIMEOUT_MS == 10_000
+    monkeypatch.setattr(migrations_module, "LOCK_TIMEOUT_MS", 200)
+
+    with connect_test_db(db_url) as holder:
+        # Sınır çalışmazsa sunucu bu oturumu kapatır: test asılı kalmaz, düşer.
+        holder.execute("SET idle_in_transaction_session_timeout = '10s'")
+        holder.execute("SELECT pg_advisory_xact_lock(%s)", (migrations_module._LOCK_ID,))
+        with pytest.raises(psycopg.errors.LockNotAvailable):
+            migrate(empty_db)
+
+    assert empty_db.info.transaction_status == TransactionStatus.IDLE
+    assert _tables(empty_db) == set()
+    with empty_db.transaction():
+        assert empty_db.execute("SHOW lock_timeout").fetchone() == ("0",)
+
+
+def test_a_held_table_lock_ends_in_an_error_and_leaves_nothing(db, db_url, monkeypatch):
+    """Şema değiştiren kilit, tabloyu tutan bir oturumu süresiz beklemez."""
+    every = migrations_module.available()
+    extra = Migration(999, "999_x.sql", "ALTER TABLE quarantine ADD COLUMN x int")
+    monkeypatch.setattr(migrations_module, "available", lambda: [*every, extra])
+    monkeypatch.setattr(migrations_module, "LOCK_TIMEOUT_MS", 200)
+
+    with connect_test_db(db_url) as holder:
+        holder.execute("SET idle_in_transaction_session_timeout = '10s'")
+        holder.execute("SELECT 1 FROM quarantine")  # işlem açık kalır, tablo kilidi tutulur
+        with pytest.raises(psycopg.errors.LockNotAvailable):
+            migrate(db)
+
+    assert [m.name for m in pending(db)] == ["999_x.sql"]
 
 
 def test_badly_named_migration_file_is_an_error(tmp_path, monkeypatch):

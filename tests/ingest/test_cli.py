@@ -217,7 +217,8 @@ def test_reprocess_resolves_a_record_after_an_adapter_fix(
 def test_reprocess_database_error_is_loud(db, db_url, monkeypatch, capsys):
     _use_database(monkeypatch, db_url)
     with db.transaction():
-        db.execute("DROP TABLE quarantine")
+        # Sahiplenme tablosu karantinaya bağlıdır (005): önce o düşürülür.
+        db.execute("DROP TABLE quarantine_claims, quarantine")
 
     code, out, err = _run(capsys, "reprocess")
 
@@ -304,7 +305,7 @@ def test_reprocess_requires_the_current_schema(empty_db, db_url, monkeypatch, ca
 def test_database_error_stops_and_lists_unprocessed_files(db, db_url, monkeypatch, capsys):
     _use_database(monkeypatch, db_url)
     with db.transaction():
-        db.execute("DROP TABLE quarantine, signals")
+        db.execute("DROP TABLE quarantine_claims, quarantine, signals")
 
     code, _, err = _run(capsys, "ingest", str(APP_LOG), "second.json", "--source-id", "s")
 

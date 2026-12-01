@@ -4,6 +4,9 @@
 - Bekleyen göçlerin tümü tek işlemde (transaction) uygulanır: biri düşerse hiçbiri kalmaz.
 - `migrate` açık bir işlemin içinden çağrılamaz; döndüğünde göçler commit edilmiştir.
 - Aynı anda iki `migrate` çalışırsa Postgres kilidiyle (advisory lock) sıraya girer.
+- Kilit beklemesi sınırlıdır (`LOCK_TIMEOUT_MS`, hem göç kilidi hem tablo kilitleri): süre
+  dolarsa `psycopg.errors.LockNotAvailable` olur, hiçbir göç kalmaz. Sınırsız beklemek, şema
+  değiştiren kilit kuyrukta beklerken o tabloyu okuyan herkesi de durdururdu.
 - Alım şema güncel değilse başlamaz (`ensure_current`); göç kendiliğinden yapılmaz.
 - `pending` ve `ensure_current` işlemsiz bir bağlantıda arkada açık işlem bırakmaz.
 """
@@ -20,6 +23,8 @@ from psycopg.pq import TransactionStatus
 _FILE = re.compile(r"^(\d{3})_[a-z0-9_]+\.sql$")
 # Rastgele ama sabit bir sayı: yalnız bu uygulamanın göç kilidi.
 _LOCK_ID = 0x0C81B0
+# Bir kilit en çok bu kadar beklenir (Postgres `lock_timeout`, yalnız göç işlemi için).
+LOCK_TIMEOUT_MS = 10_000
 
 
 class SchemaOutdatedError(RuntimeError):
@@ -87,6 +92,7 @@ def migrate(conn: psycopg.Connection) -> list[str]:
 
     applied: list[str] = []
     with conn.transaction():
+        conn.execute("SELECT set_config('lock_timeout', %s, true)", (str(LOCK_TIMEOUT_MS),))
         conn.execute("SELECT pg_advisory_xact_lock(%s)", (_LOCK_ID,))
         _ensure_table(conn)
         for migration in pending(conn):

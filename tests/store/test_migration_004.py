@@ -149,7 +149,8 @@ def test_existing_data_survives_004(empty_db, monkeypatch):
             ]
 
     before = snapshot()
-    monkeypatch.setattr(migrations_module, "available", lambda: every)
+    up_to_004 = [m for m in every if m.version <= 4]
+    monkeypatch.setattr(migrations_module, "available", lambda: up_to_004)
 
     assert migrate(empty_db) == ["004_feedback.sql"]
     ensure_current(empty_db)

@@ -16,6 +16,18 @@
 #
 # LLM sunucusu bu dosyada değil; makinede 8000 portunda ayrıca çalışır. Konteynerin içinde
 # `localhost` konteynerin kendisidir, bu yüzden adres `host.docker.internal` verilir.
+#
+# Sürekli çalışan işçi (`cribrum worker`): worker-dev (dev profili), worker-prod (prod).
+#   docker compose --profile dev up -d worker-dev     -> başlatır (db-dev'i de)
+#   docker compose --profile dev logs -f worker-dev   -> günlük (kayıt içeriği yazılmaz)
+#   docker compose --profile dev stop worker-dev      -> elindeki işi bitirip durur
+# Giriş klasörü makinede ./data/raw/inbox/<ortam> (git dışı; dev ve prod ayrı klasör, biri
+# ötekinin dosyasını almaz). Dosya oradaki kaynak alt klasörüne bırakılır, ör.
+# ./data/raw/inbox/prod/efatura/ (eşleme: src/cribrum/resources/inbox_sources.toml).
+# İşçi root olmayan kullanıcıyla çalışır (varsayılan 1000:1000). Linux'ta klasörün sahibi
+# farklıysa CRIBRUM_UID/CRIBRUM_GID ile kendi kimliğinizi verin ya da klasöre o kullanıcıya
+# yazma izni verin; klasör yoksa Docker onu root sahipli açar, önceden oluşturun
+# (Docker Desktop'ta Windows klasörü için gerekmez).
 name: cribrum
 
 services:
@@ -108,6 +120,75 @@ services:
         condition: service_healthy
     volumes:
       - ./data:/app/data
+
+  worker-dev:
+    profiles: ["dev"]
+    build:
+      context: .
+      target: dev
+    image: cribrum:dev
+    command: ["cribrum", "worker"]
+    restart: unless-stopped
+    # SIGTERM: model çağrısı kesilip iş bırakılır, veritabanı işi bitirilir.
+    stop_grace_period: 60s
+    user: "${CRIBRUM_UID:-1000}:${CRIBRUM_GID:-1000}"
+    # Bellek: sınırdaki dosya (20 MB, 50 000 kayıt, 100 M karakter metin) bölünürken ~250 MB
+    # ölçüldü; aşılırsa çekirdek süreci öldürür, dosya `file_lease` sonra yeniden alınır ve
+    # üçüncü denemeden sonra `_failed`'e gider. Yetki: işçi root olmayan kullanıcıyla çalışır,
+    # Linux yetkisi (capability) gerekmemeli. Bu ayarlar ve read_only'nin olmayışı konteynerde
+    # çalıştırılarak doğrulanmadı (read_only kök dosya sistemi bu yüzden eklenmedi).
+    mem_limit: 1g
+    pids_limit: 128
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      CRIBRUM_ENV: dev
+      CRIBRUM_DATA_DIR: /app/data
+      CRIBRUM_DATABASE_URL: postgresql://cribrum:cribrum@db-dev:5432/cribrum_dev
+      CRIBRUM_LLM_BASE_URL: http://host.docker.internal:8000/v1
+      CRIBRUM_LLM_MODEL: ${CRIBRUM_LLM_MODEL:-cyankiwi/Qwen3.5-2B-AWQ-BF16-INT8}
+      CRIBRUM_LLM_TIMEOUT_SECONDS: ${CRIBRUM_LLM_TIMEOUT_SECONDS:-60}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      db-dev:
+        condition: service_healthy
+    volumes:
+      - ./src:/app/src:ro
+      - ./pyproject.toml:/app/pyproject.toml:ro
+      # Yalnız kendi giriş klasörü (veri klasörünün geri kalanı görünmez).
+      - ./data/raw/inbox/dev:/app/data/raw/inbox/dev
+
+  worker-prod:
+    profiles: ["prod"]
+    build:
+      context: .
+      target: prod
+    image: cribrum:prod
+    command: ["worker"]
+    restart: unless-stopped
+    stop_grace_period: 60s
+    user: "${CRIBRUM_UID:-1000}:${CRIBRUM_GID:-1000}"
+    # worker-dev'deki açıklama.
+    mem_limit: 1g
+    pids_limit: 128
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      CRIBRUM_ENV: prod
+      CRIBRUM_DATA_DIR: /app/data
+      CRIBRUM_DATABASE_URL: postgresql://cribrum@db-prod:5432/cribrum_prod
+      PGPASSWORD: ${CRIBRUM_PROD_DB_PASSWORD:-}
+      CRIBRUM_LLM_BASE_URL: http://host.docker.internal:8000/v1
+      CRIBRUM_LLM_MODEL: ${CRIBRUM_LLM_MODEL:-cyankiwi/Qwen3.5-2B-AWQ-BF16-INT8}
+      CRIBRUM_LLM_TIMEOUT_SECONDS: ${CRIBRUM_LLM_TIMEOUT_SECONDS:-60}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      db-prod:
+        condition: service_healthy
+    volumes:
+      - ./data/raw/inbox/prod:/app/data/raw/inbox/prod
 
 volumes:
   db-dev-data:

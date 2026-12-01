@@ -38,6 +38,11 @@ LLM yedeği (`read_unresolved_quarantine` -> model -> `save_llm_fallback_signal`
 
 Geri bildirim (`list_latest_triage_results` -> operatör -> `save_feedback`): geçmiştir,
 her çağrı yeni satır yazar; `save_feedback` kendi işlemini açar ve commit eder.
+
+Kilit sırası: gruplama, triyaj sonucu yazımı ve yeniden işlemenin kilitleme işlevleri
+(`lock_unresolved_quarantine`, `lock_outdated_signals`) aynı gruplama kilidini alır; bu üçü
+birbirini bekler, kilitlenmez (deadlock). Sürekli çalışan işçilerin sahiplenmesi
+`store.claims`'tedir.
 """
 
 from __future__ import annotations
@@ -161,8 +166,24 @@ class StoredRaw:
     received_at: datetime
 
 
+# Gruplama koşusunun advisory lock kimliği (`cribrum.grouping.run._LOCK_ID` ile aynı;
+# eşitliği testle denetlenir). Sonuç yazılırken yarım bir gruplama olmasın diye alınır.
+GROUPING_LOCK_ID = 0x0C81B1
+
+
+def _take_grouping_lock(conn: psycopg.Connection) -> None:
+    # İşlem sonunda bırakılır; aynı işlemde ikinci kez almak beklemez.
+    conn.execute("SELECT pg_advisory_xact_lock(%s)", (GROUPING_LOCK_ID,))
+
+
 def lock_unresolved_quarantine(conn: psycopg.Connection) -> list[StoredRaw]:
-    """Çözülmemiş karantina kayıtlarının ham kayıtları; satırlar işlem sonuna dek kilitlenir."""
+    """Çözülmemiş karantina kayıtlarının ham kayıtları; satırlar işlem sonuna dek kilitlenir.
+
+    Satırlardan önce gruplama kilidi alınır ve işlem sonuna dek tutulur: yeniden işleme
+    gruplamayla aynı sinyal satırlarını farklı sırayla kilitleyip kilitlenmeye (deadlock)
+    girmesin diye ikisi sıraya girer. Bekleme sınırını (`lock_timeout`) çağıran koyar.
+    """
+    _take_grouping_lock(conn)
     with conn.cursor(row_factory=class_row(StoredRaw)) as cursor:
         return cursor.execute(
             """
@@ -179,7 +200,11 @@ def lock_outdated_signals(
     conn: psycopg.Connection, current: Sequence[tuple[str, str]]
 ) -> list[StoredRaw]:
     """Güncel `(adaptör, sürüm)` çiftlerinden biriyle üretilmemiş deterministik sinyallerin
-    ham kayıtları; sinyal satırları işlem sonuna dek kilitlenir."""
+    ham kayıtları; sinyal satırları işlem sonuna dek kilitlenir.
+
+    Önce gruplama kilidi alınır (`lock_unresolved_quarantine` ile aynı neden).
+    """
+    _take_grouping_lock(conn)
     with conn.cursor(row_factory=class_row(StoredRaw)) as cursor:
         return cursor.execute(
             """
@@ -296,9 +321,6 @@ def delete_incidents(conn: psycopg.Connection, incident_ids: Sequence[str]) -> N
         conn.execute("DELETE FROM incidents WHERE id = ANY(%s)", (list(incident_ids),))
 
 
-# Gruplama koşusunun advisory lock kimliği (`cribrum.grouping.run._LOCK_ID` ile aynı;
-# eşitliği testle denetlenir). Sonuç yazılırken yarım bir gruplama olmasın diye alınır.
-GROUPING_LOCK_ID = 0x0C81B1
 # Sonuç yazarken bir kilit en çok bu kadar beklenir (yalnız o işlem için).
 TRIAGE_LOCK_TIMEOUT_MS = 30_000
 

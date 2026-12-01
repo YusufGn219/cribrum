@@ -25,7 +25,7 @@ from cribrum.core.adapter import (
     RejectReason,
     normalize,
 )
-from cribrum.ingest.split import IngestError, split_file
+from cribrum.ingest.split import IngestError, IngestLimits, split_file
 from cribrum.store import insert_quarantine, insert_raw, insert_signal
 
 # Postgres'in bir değeri alamadığını bildiren hatalar.
@@ -53,15 +53,22 @@ class FileReport:
 
 
 def ingest_file(
-    conn: psycopg.Connection, path: Path, source_id: str, adapters: Sequence[Adapter]
+    conn: psycopg.Connection,
+    path: Path,
+    source_id: str,
+    adapters: Sequence[Adapter],
+    *,
+    limits: IngestLimits | None = None,
 ) -> FileReport:
-    """Bir dosyayı yükler ve commit eder. Hata olursa dosyadan hiçbir şey kalmaz."""
+    """Bir dosyayı yükler ve commit eder. Hata olursa dosyadan hiçbir şey kalmaz.
+
+    `limits`: güvenilmeyen dosyanın sınırları (`split.IngestLimits`); elle alımda verilmez."""
     # Açık işlem içinde `transaction()` yalnız savepoint olur: dosya "yüklendi" görünür ama
     # commit edilmemiş kalır.
     if conn.info.transaction_status != TransactionStatus.IDLE:
         raise RuntimeError("ingest_file() needs an idle connection; commit or roll back first")
 
-    records = split_file(path, source_id, datetime.now(UTC))
+    records = split_file(path, source_id, datetime.now(UTC), limits=limits)
     new = signals = 0
     quarantined: list[QuarantinedRecord] = []
 
