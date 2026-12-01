@@ -1,6 +1,7 @@
-"""`python -m cribrum.evaluation <make|collect|predict|prompts|replay|score>`.
+"""`python -m cribrum.evaluation <make|collect|predict|prompts|replay|score|cases-...>`.
 
-Depo kökünde çalıştırılır. Veritabanı gerekmez. Kayıt metni ekrana yazılmaz.
+Depo kökünde çalıştırılır. Veritabanı gerekmez. Gerçek kayıt metni ekrana yazılmaz
+(`cases-score` yalnız uydurma kayıtların başlığını yazar).
 Çıkış: 0 başarılı, 1 hata ya da gerileme.
 """
 
@@ -13,9 +14,9 @@ from datetime import date
 from pathlib import Path
 
 from cribrum.config import load_llm_settings
-from cribrum.evaluation import labeling, predict, records, score
+from cribrum.evaluation import labeling, predict, records, score, synthetic
 from cribrum.llm import LLMError
-from cribrum.packs import load_pack
+from cribrum.packs import PACK_NAMES, load_pack
 
 LABEL_DIR = Path("data/raw/labeling")
 EVAL_DIR = Path("data/raw/eval")
@@ -121,6 +122,33 @@ def _score(args: argparse.Namespace) -> int:
         raise ValueError(f"no labels in {REPO_LABELS}; run 'collect' first")
     report = score.score(predictions, human, external, second)
     print(score.render(meta, report))
+    return _gate(args, report)
+
+
+def _cases(args: argparse.Namespace) -> list[synthetic.Case]:
+    cards = [card.id for name in PACK_NAMES for card in load_pack(name).runbooks]
+    return synthetic.load_cases(args.cases, cards)
+
+
+def _cases_predict(args: argparse.Namespace) -> None:
+    chosen = [case.record for case in _cases(args)]
+    llm = load_llm_settings()
+    meta = {"model": llm.model, "date": date.today().isoformat(), "records": len(chosen)}
+    _save(args.out, meta, predict.predict(chosen, llm))
+
+
+def _cases_score(args: argparse.Namespace) -> int:
+    cases = _cases(args)
+    meta, predictions = predict.from_jsonl(args.predictions.read_text(encoding="utf-8"))
+    if {p.issue for p in predictions} != {case.expected.issue for case in cases}:
+        raise ValueError("predictions and cases do not cover the same records")
+    report = score.score_groups(predictions, synthetic.groups(cases))
+    print(score.render(meta, report))
+    print("\n".join(["mismatches:", *synthetic.mismatches(cases, predictions)]))
+    return _gate(args, report)
+
+
+def _gate(args: argparse.Namespace, report: dict) -> int:
     if args.write_baseline:
         labeling.write_new(
             args.write_baseline,
@@ -155,6 +183,16 @@ def main(argv: list[str] | None = None) -> int:
     scoring.set_defaults(run=_score)
     for sub in commands.choices.values():
         sub.add_argument("--source", type=Path, help="raw issue file (.jsonl)")
+    case_predict = commands.add_parser("cases-predict", allow_abbrev=False)
+    case_predict.add_argument("--out", type=Path, required=True)
+    case_predict.set_defaults(run=_cases_predict)
+    case_score = commands.add_parser("cases-score", allow_abbrev=False)
+    case_score.add_argument("predictions", type=Path)
+    case_score.add_argument("--baseline", type=Path)
+    case_score.add_argument("--write-baseline", type=Path)
+    case_score.set_defaults(run=_cases_score)
+    for sub in (case_predict, case_score):
+        sub.add_argument("--cases", type=Path, default=synthetic.CASES_FILE)
     args = parser.parse_args(argv)
     try:
         return args.run(args) or 0

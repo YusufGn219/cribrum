@@ -112,17 +112,39 @@ def score(
         if (found := _agreement(one, other))
     }
 
-    report["escalation_reasons"] = dict(
-        sorted(Counter(p.reason for p in predictions if p.reason).items())
-    )
+    report.update(_run_stats(predictions))
+    return report
+
+
+def score_groups(
+    predictions: Sequence[Prediction], groups: Mapping[str, Sequence[Label]]
+) -> dict[str, object]:
+    """Adı verilen alt kümeleri puanlar (uydurma kayıtlar); etiketleyiciler arası uyum yoktur."""
+    by_issue = {p.issue: p for p in predictions}
+    missing = sorted({x.issue for labels in groups.values() for x in labels} - by_issue.keys())
+    if missing:
+        raise ValueError(f"no prediction for issue(s): {', '.join(map(str, missing))}")
+    return {
+        "subsets": {name: _subset(labels, by_issue) for name, labels in groups.items()},
+        "agreements": {},
+        **_run_stats(predictions),
+    }
+
+
+def _run_stats(predictions: Sequence[Prediction]) -> dict[str, object]:
+    stats: dict[str, object] = {
+        "escalation_reasons": dict(
+            sorted(Counter(p.reason for p in predictions if p.reason).items())
+        )
+    }
     seconds = [p.seconds for p in predictions if p.seconds is not None]
     if seconds:
-        report["latency_seconds"] = {
+        stats["latency_seconds"] = {
             "calls": len(seconds),
             "p50": round(_percentile(seconds, 0.5), 3),
             "p95": round(_percentile(seconds, 0.95), 3),
         }
-    return report
+    return stats
 
 
 def baseline_of(report: Mapping[str, object]) -> dict[str, object]:
