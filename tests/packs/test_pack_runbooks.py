@@ -74,7 +74,7 @@ def pack_name(request) -> str:
 
 
 def test_pack_names():
-    assert PACK_NAMES == ("saas", "efatura")
+    assert PACK_NAMES == ("saas", "efatura", "fleet")
 
 
 def test_pack_sizes_and_permanent_ids():
@@ -82,6 +82,7 @@ def test_pack_sizes_and_permanent_ids():
 
     assert ids["saas"] == [f"SAAS-{n:02d}" for n in range(1, 11)]
     assert ids["efatura"] == [f"EF-{n:02d}" for n in range(1, 7)]
+    assert ids["fleet"] == [f"FLT-{n:02d}" for n in range(1, 7)]
 
 
 def test_pack_is_labelled_synthetic(pack_name):

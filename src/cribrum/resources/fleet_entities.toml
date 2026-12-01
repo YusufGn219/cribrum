@@ -1,0 +1,11 @@
+# Varlık takma adları: otonom araç filosu paketi (SENTETİK örnek; gerçek bir operatörün
+# yapısı değildir). Yalnız filo adaptörleri bu dosyayı kullanır; ortak `entities.toml`'a ve
+# mevcut kaynakların varlık çözümüne dokunmaz.
+# Sol taraf araç alt sisteminin kısa adı, sağ taraf kayıtlarda geçen diğer adları.
+
+perception = ["algı", "sensör", "lidar", "radar", "kamera"]
+teleop = ["uzaktan kumanda", "uzak operatör", "remote operator"]
+localization = ["lokalizasyon", "konum", "gps", "harita"]
+power = ["batarya", "şarj", "battery"]
+brakes = ["fren"]
+drive = ["sürüş", "tahrik"]

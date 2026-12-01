@@ -27,4 +27,11 @@ def test_default_adapters_normalize_every_fixture(entities, all_fixture_records)
 def test_default_adapters_load_the_default_entity_file():
     names = [adapter.name for adapter in default_adapters()]
 
-    assert names == ["status_page", "app_log", "support_form", "issue_tracker"]
+    assert names == [
+        "status_page",
+        "vehicle_telemetry",
+        "app_log",
+        "depot_report",
+        "support_form",
+        "issue_tracker",
+    ]

@@ -9,7 +9,7 @@ from importlib.resources import files
 
 from cribrum.core.runbooks import RunbookPack, parse_runbooks
 
-PACK_NAMES = ("saas", "efatura")
+PACK_NAMES = ("saas", "efatura", "fleet")
 
 
 def load_pack(name: str) -> RunbookPack:

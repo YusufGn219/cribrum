@@ -1,0 +1,80 @@
+# ÖRNEK / SENTETİK VERİ. Hayali bir otonom araç filosu için yazıldı; gerçek bir operatörün
+# prosedürü, sistemi ya da verisi değildir. Kimlikler kalıcıdır: silinen kimlik yeniden
+# kullanılmaz.
+
+notice = "Örnek / sentetik prosedür: hayali bir otonom araç filosu için yazıldı, gerçek bir operatörün prosedürü değildir."
+# Eşik (2026-12-01, ölçüm): kartlar ilgisiz metinlerde de yüksek puan alıyor (SaaS ve e-fatura
+# metinlerinde 5.5'e kadar), doğru filo kartlarının en düşüğü 3.54. 3.7 ve altında mevcut
+# kümelerden (60 + 30 + 50 kayıt) bir ilgisiz kayıt filo kartı alıyor; 3.8'den 4.1'e kadar hiçbir
+# kaydın paketi değişmiyor ve 15 örnekten 12'si doğru ele alınıyor (3'ü kartsız kalıp insana
+# gidiyor). Sınır dar: kart ya da bölücü değişirse yeniden ölçülür.
+min_score = 4.0
+
+# Olayın bu pakete ait olduğunu belirleyen alanlar (aramaya girmez).
+# Kaynaklar paketin örnek sinyallerinin kimlikleridir (`packs/fleet/samples.py`).
+source_ids = ["synthetic-vehicle_telemetry", "synthetic-depot_report", "synthetic-fleet_support"]
+# Yalnız ayırt edici kelimeler: hata, yavaş, durdu, yolcu gibi ortak kelimeler eklenmez.
+keywords = [
+    "teleop*", "lidar", "radar", "lokalizasyon", "gnss", "heartbeat", "dörtlü*", "otonom*",
+    "minimum riskli", "ivmeölçer*", "batarya*", "şarj*", "sensör*",
+]
+
+[[runbook]]
+id = "FLT-01"
+title = "Uzaktan kumanda (teleop) bağlantısı kaybı"
+symptoms = [
+  "Operatör ekranında araç görüntüsü donuyor ve bağlantı süresi sayacı sıfırlanıyor.",
+  "Kayıtlarda heartbeat zaman aşımı ve modem yeniden bağlanma denemeleri art arda görünüyor.",
+  "Sahadaki araç, uzaktan müdahale isteğine yanıt vermiyor ve kendi başına yavaşlıyor.",
+]
+action = "Aracın güvenli duruşa geçtiğini ve içinde yolcu olup olmadığını doğrulayın, yolcu varsa sesli hat üzerinden bilgilendirin. Yedek hücresel hatta geçişi deneyin, 3 dakikada toparlanmazsa saha ekibini yönlendirip aracı servis dışı işaretleyin."
+
+[[runbook]]
+id = "FLT-02"
+title = "Algı sensörü bozulması"
+symptoms = [
+  "Lidar nokta yoğunluğu son bir saatte kademeli olarak düşüyor ve güven skoru uyarı eşiğine yaklaşıyor.",
+  "Kamera karelerinde bulanıklık ve yanlış nesne tespiti bildirimleri artıyor.",
+  "Araç, açık yolda sebepsiz yere ani yavaşlıyor diye yolcu notları geliyor.",
+]
+action = "Etkilenen aracın hızını sınırlayan algı bozulma modunu açın ve bir sonraki durakta depoya çekin. Depoda sensör merceğini ve gövdeyi inceleyip kalibrasyon testini çalıştırın, geçmezse sensörü değiştirin."
+
+[[runbook]]
+id = "FLT-03"
+title = "Güvenli duruş: araç yolda durdu"
+symptoms = [
+  "Araç minimum riskli duruş modunu etkinleştirdi ve dörtlüleri yanıyor.",
+  "Yolcu, aracın yolun ortasında durduğunu ve kimsenin bilgi vermediğini söylüyor.",
+  "Telemetride hız sıfır, hata kodu etkin ve kapı kilidi açık görünüyor.",
+]
+action = "Yolcu varsa sesli hatla sakin kalmasını ve emniyet kemerini çıkarmamasını söyleyin, aracın şeridini ve konumunu doğrulayıp trafik kontrol ekibini ve çekiciyi yönlendirin. Güvenli alana ulaşmadan kapıları açmayın, kök neden bulunana kadar aracı servise vermeyin."
+
+[[runbook]]
+id = "FLT-04"
+title = "Konum (lokalizasyon) kayması"
+symptoms = [
+  "Araç haritadaki şeridin yaklaşık bir metre yanında görünüyor ve konum belirsizliği artıyor.",
+  "Aynı noktada GNSS ile harita eşleşme farkı sürekli büyüyor.",
+  "Araç depo çıkışında doğru kapıyı bulamayıp yavaşça yön değiştirmeye çalışıyor.",
+]
+action = "Aracı manuel moda alıp güvenli bir noktada durdurun ve harita sürümünü ile GNSS düzeltme servisinin durumunu kontrol edin. Sorun aynı bölgedeki diğer araçlarda da varsa o bölgeyi geçici olarak yasaklı alan ilan edin ve harita ekibine bildirin."
+
+[[runbook]]
+id = "FLT-05"
+title = "Çarpışma ya da yakın temas bildirimi"
+symptoms = [
+  "İvmeölçer eşik üstü darbe kaydetti ve araç olay kaydını otomatik kilitledi.",
+  "Saha görevlisi aracın yan paneline başka bir aracın dokunduğunu bildiriyor.",
+  "Yolcu çarpma sesi duyduğunu ve bir yolcunun omzunu tuttuğunu söylüyor.",
+]
+action = "Aracı durdurup yolcu ve çevredekilerin güvenliğini sağlayın, gerekirse acil yardımı arayın. Olay kaydını silinmeyecek şekilde dondurun, fotoğraf ve konum alıp aracı servis dışı bırakın ve güvenlik sorumlusunu bilgilendirin."
+
+[[runbook]]
+id = "FLT-06"
+title = "Batarya kritik seviyede"
+symptoms = [
+  "Şarj yüzde onun altına indi ve kalan menzil tahmini güzergah için yetersiz.",
+  "Araç şarj istasyonuna yönelme isteğini yineliyor ve güç sınırlama uyarısı veriyor.",
+  "Hücre sıcaklığı farkı büyüdü ve şarj düşüşü beklenenden hızlı.",
+]
+action = "Yolcu almayı durdurun, aracı en yakın boş şarj noktasına yönlendirin ve klima gibi yükleri kısıtlayın. Menzil yetmiyorsa aracı güvenli bir yere park ettirip mobil şarj ekibini çağırın."
