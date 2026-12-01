@@ -13,6 +13,7 @@ from cribrum.grouping import group_signals
 from cribrum.llm import Completion, LLMHTTPError, LLMTimeoutError, LLMUnreachableError
 from cribrum.store import insert_raw, insert_signal, list_pending_incidents
 from cribrum.triage import run as triage_run
+from model_support import fill_urgent
 
 T0 = datetime(2026, 11, 30, 8, 0, tzinfo=UTC)
 # `kinds`: test sinyallerinin türü bilinmiyor.
@@ -37,7 +38,8 @@ def _use_model(monkeypatch, *replies) -> None:
         reply = queue.pop(0)
         if isinstance(reply, Exception):
             raise reply
-        return Completion(json.dumps(reply), "stop", 10, 5, 0.25)
+        text = fill_urgent(json.dumps(reply), kwargs["response_format"])
+        return Completion(text, "stop", 10, 5, 0.25)
 
     monkeypatch.setattr(triage_run, "complete", fake)
 

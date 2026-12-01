@@ -701,10 +701,11 @@ class Worker:
         if result.escalation_reason:
             text += f" ({result.escalation_reason})"
         log.info(
-            "%s: %s priority=%s evidence=%s pack=%s runbook=%s result id %s%s%s",
+            "%s: %s priority=%s source=%s evidence=%s pack=%s runbook=%s result id %s%s%s",
             shown,
             text,
             result.priority or "-",
+            result.priority_source or "-",
             result.urgency_evidence or "-",
             result.pack or "-",
             result.runbook_id or "-",

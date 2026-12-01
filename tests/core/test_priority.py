@@ -190,3 +190,29 @@ def test_invalid_model_kinds_are_rejected(rules, model_kinds):
 def test_invalid_phrase_file_is_rejected(phrases):
     with pytest.raises(ValueError):
         PriorityRules(phrases)
+
+
+def test_model_urgent_only_raises_and_is_not_a_code_rule(rules):
+    complaint = (Fact("complaint"),)
+
+    raised = rules.assess(complaint, model_urgent=[True])
+    assert (raised.priority, raised.source) == ("acil", "model_urgent")
+    # Kanıt denetimi bunu kod kuralı saymaz.
+    assert (raised.top, raised.top_by_code) == ((0,), ())
+    # "Değil" demek hiçbir kuralı düşürmez.
+    assert assess(rules, Fact("outage"), model_urgent=[False]) == ("acil", "kind")
+    assert assess(rules, *complaint, model_urgent=[False]) == ("izle", "kind")
+
+
+def test_code_rule_wins_over_model_urgent_at_the_same_level(rules):
+    result = rules.assess((Fact("outage"),), model_urgent=[True])
+
+    assert (result.source, result.top_by_code) == ("kind", (0,))
+    # Türü model söylüyorsa açık acil yargısı yazılır; o da kod kuralı değildir.
+    result = rules.assess((Fact(),), model_kinds=["outage"], model_urgent=[True])
+    assert (result.source, result.top_by_code) == ("model_urgent", ())
+
+
+def test_model_urgent_needs_one_entry_per_signal(rules):
+    with pytest.raises(ValueError, match="one entry per signal"):
+        rules.assess((Fact(),), model_urgent=[])

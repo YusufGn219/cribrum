@@ -22,6 +22,7 @@ from cribrum.llm import (
 from cribrum.packs import PACK_NAMES, load_pack
 from cribrum.store import insert_raw, insert_signal, list_pending_incidents
 from cribrum.triage import Outcome, PackRouter, Skipped, TriageStoppedError, triage_incidents
+from model_support import fill_urgent
 
 LLM = LLMSettings(base_url="http://llm.test/v1", model="m/test", timeout_seconds=5)
 T0 = datetime(2026, 11, 30, 8, 0, tzinfo=UTC)
@@ -90,7 +91,7 @@ class FakeLLM:
         reply = self.replies.pop(0)
         if isinstance(reply, Exception):
             raise reply
-        return Completion(reply, "stop", 100, 20, 0.5)
+        return Completion(fill_urgent(reply, response_format), "stop", 100, 20, 0.5)
 
 
 def run(conn, router, fake, **options):
@@ -690,3 +691,45 @@ def test_title_with_only_invisible_characters_still_gives_a_suggestion(db, route
 
     (row,) = rows(db)
     assert (row["status"], row["summary"]) == ("suggested", "(okunabilir başlık yok)")
+
+
+def _login_complaint(db, **changes) -> str:
+    """Hiçbir kod kuralının acil demediği şikâyet; kart adayı giriş sorunudur."""
+    values = {"source_type": "support_form", "kind": "complaint", **changes}
+    return add_signal(
+        db, 1, "Giriş yapamıyoruz", body="Şifre kabul edilmiyor, oturum açılamıyor", **values
+    )
+
+
+def test_model_urgent_raises_a_complaint_and_waits_for_a_human(db, router):
+    _login_complaint(db)
+
+    run(db, router, FakeLLM(db, answer(runbook_id="SAAS-07", urgent={"S1": True})))
+
+    (row,) = rows(db)
+    assert (row["priority"], row["priority_source"]) == ("acil", "model_urgent")
+    assert (row["urgency_evidence"], row["status"]) == ("unverified", "escalated")
+    assert row["escalation_reason"] == "unverified_urgent"
+
+
+def test_model_urgent_is_verified_by_a_machine_report(db, router):
+    _login_complaint(db, entity="search", minutes=0)
+    _machine(db, 2, 10, entity="search")
+    assert len(list_pending_incidents(db)) == 1
+
+    # Kısa adlar öneme göre verilir: makine hatası S1, şikâyet S2.
+    run(db, router, FakeLLM(db, answer(runbook_id="SAAS-07", urgent={"S2": True})))
+
+    (row,) = rows(db)
+    assert (row["priority"], row["priority_source"]) == ("acil", "model_urgent")
+    assert (row["urgency_evidence"], row["status"]) == ("verified", "suggested")
+
+
+def test_urgency_of_a_rejected_answer_is_ignored(db, router):
+    _login_complaint(db)
+
+    run(db, router, FakeLLM(db, answer(runbook_id="SAAS-99", urgent={"S1": True})))
+
+    (row,) = rows(db)
+    assert row["escalation_reason"] == "unknown_runbook"
+    assert row["priority_source"] != "model_urgent"

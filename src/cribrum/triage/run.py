@@ -5,6 +5,9 @@ Kararı kod verir, model yalnız anlam işi yapar:
   bilinmeyen sinyaller için, sinyal başına tür söyler; her tür yalnız o sinyale ve aynı
   metinli tekrarlarına uygulanır. İsteme giremeyen türü bilinmeyen sinyal en az izle sayılır
   (`unprompted`). Öncelik yükseltilen sonuçlarda da saklanır.
+- Kullanıcı yazısı olan sinyaller için model ayrıca acil olup olmadığını söyler; "evet" kodda
+  o sinyali acile yükseltir (`model_urgent`), "hayır" hiçbir şeyi düşürmez. Model çağrılmayan
+  ya da yanıtı reddedilen olayda bu yargı yoktur.
 - Acil öncelik yalnız kullanıcı yazısından ya da makine sinyaline modelin söylediği türden
   geliyorsa makine kaynağında kanıt aranır (`core.evidence`). Kanıt yoksa öncelik acil kalır,
   sonuç `unverified_urgent` nedeniyle insana yükseltilir; kart ve eylem saklanır. Başka bir
@@ -222,9 +225,12 @@ def _triage(
         "summary": build_summary(signals, rules),
     }
 
-    def priority(model_kinds: Sequence[str | None] | None = None) -> dict[str, object]:
+    def priority(
+        model_kinds: Sequence[str | None] | None = None,
+        model_urgent: Sequence[bool] | None = None,
+    ) -> dict[str, object]:
         # Olayın tüm sinyalleri üzerinden; modele yalnız bir kısmı verilmiş olsa da.
-        assessed = rules.assess(signals, model_kinds=model_kinds)
+        assessed = rules.assess(signals, model_kinds=model_kinds, model_urgent=model_urgent)
         if assessed is None:
             return {}
         fields: dict[str, object] = {
@@ -290,7 +296,7 @@ def _triage(
         s.kind not in KNOWN_KINDS and kind is None
         for s, kind in zip(signals, model_kinds, strict=True)
     )
-    judged = priority(model_kinds)
+    judged = priority(model_kinds, _model_urgent(signals, prompt, answer))
     unverified = judged.get("urgency_evidence") == "unverified"
     result = TriageResult(
         **called,
@@ -317,6 +323,17 @@ def _model_kinds(
     return [None if s.kind in KNOWN_KINDS else by_signal.get(s.id) for s in signals]
 
 
+def _model_urgent(signals: Sequence[IncidentSignal], prompt: Prompt, answer: Answer) -> list[bool]:
+    """Her sinyal için modelin acil yargısı: yalnız sorulan satırların sinyalleri."""
+    urgent = {
+        signal_id
+        for alias, members in prompt.members.items()
+        if answer.urgent.get(alias)
+        for signal_id in members
+    }
+    return [s.id in urgent for s in signals]
+
+
 def _ask(
     llm: LLMSettings, prompt: Prompt, complete_fn: Complete
 ) -> tuple[Answer | None, int, list[Completion]]:
@@ -329,12 +346,12 @@ def _ask(
                 llm,
                 text,
                 max_tokens=MAX_OUTPUT_TOKENS,
-                response_format=response_schema(prompt.kind_aliases),
+                response_format=response_schema(prompt.kind_aliases, prompt.urgent_aliases),
             )
         except _BAD_ANSWER:
             continue
         usage.append(completion)
-        answer = parse_answer(completion.text, prompt.kind_aliases)
+        answer = parse_answer(completion.text, prompt.kind_aliases, prompt.urgent_aliases)
         if answer is not None:
             return answer, attempt, usage
     return None, MAX_ATTEMPTS, usage

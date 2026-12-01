@@ -27,7 +27,8 @@ def test_existing_signals_wait_for_one_recomputation(empty_db, monkeypatch):
             """,
             ("c" * 64, raw.raw_id, RECEIVED),
         )
-    monkeypatch.setattr(migrations_module, "available", lambda: every)
+    up_to_006 = [m for m in every if m.version <= 6]
+    monkeypatch.setattr(migrations_module, "available", lambda: up_to_006)
 
     assert migrate(empty_db) == ["006_incremental_grouping.sql"]
     ensure_current(empty_db)

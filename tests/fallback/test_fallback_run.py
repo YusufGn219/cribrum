@@ -156,7 +156,13 @@ def test_urgent_text_from_a_fallback_signal_is_not_machine_evidence(db):
     group_signals(db)
     (incident,) = list_pending_incidents(db)
     router = PackRouter({name: load_pack(name) for name in PACK_NAMES})
-    answer = {"signals": ["S1"], "runbook_id": "SAAS-04", "kinds": {"S1": "outage"}}
+    answer = {
+        "signals": ["S1"],
+        "runbook_id": "SAAS-04",
+        "kinds": {"S1": "outage"},
+        # Tanınmayan kaynak türü kullanıcı yazısı sayılır: acil yargısı da istenir.
+        "urgent": {"S1": False},
+    }
     triage_model = FakeModel(answer)
 
     (outcome,) = triage_incidents(

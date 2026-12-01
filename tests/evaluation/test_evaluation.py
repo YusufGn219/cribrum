@@ -115,6 +115,7 @@ def test_replay_uses_the_same_checks_as_a_live_call(raw_file):
     prompts = predict.export_prompts(chosen)
     assert [p["issue"] for p in prompts] == [r.issue for r in chosen]
     good = {"signals": ["S1"], "runbook_id": "EF-02", "kinds": {"S1": "error"}}
+    good["urgent"] = {"S1": False}
     answers = {p["issue"]: json.dumps(good) for p in prompts}
     answers[chosen[1].issue] = json.dumps({**good, "runbook_id": "EF-99"})
     answers[chosen[2].issue] = "bilmiyorum"
@@ -227,6 +228,7 @@ def test_a_live_model_error_on_one_record_does_not_stop_the_run(raw_file):
         if len(calls) == 1:
             raise LLMTimeoutError("slow")
         answer = {"signals": ["S1"], "runbook_id": "EF-02", "kinds": {"S1": "error"}}
+        answer["urgent"] = {"S1": False}
         return Completion(json.dumps(answer), "stop", 5, 5, 0.5)
 
     got = predict.predict(chosen, LLMSettings("http://x.invalid", "m", 1), complete_fn=flaky)

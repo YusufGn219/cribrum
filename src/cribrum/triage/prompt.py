@@ -1,8 +1,9 @@
 """Triyaj istemi, yanıt şeması ve yanıtın okunması.
 
-Modelden yalnız anlam işi istenir: prosedür kartını seçmek ve, istemde türü bilinmeyen
-sinyal varsa, HER BİRİ için türünü söylemek (`kinds`, ör. `{"S2": "outage"}`). Öncelik ve
-özet koddan gelir.
+Modelden yalnız anlam işi istenir: prosedür kartını seçmek, istemde türü bilinmeyen
+sinyal varsa HER BİRİ için türünü söylemek (`kinds`, ör. `{"S2": "outage"}`) ve kullanıcı
+yazısı olan her sinyal için beklemeyecek bir durum anlatıp anlatmadığını söylemek (`urgent`,
+ör. `{"S1": true}`). Öncelik ve özet koddan gelir.
 
 Güvenilmez veri:
 - Sinyal metni her biri tek satır JSON olarak `<sinyaller>` bölümüne konur.
@@ -30,6 +31,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 
 from cribrum.core import kinds
+from cribrum.core.evidence import is_machine
 from cribrum.core.priority import KNOWN_KINDS
 from cribrum.core.runbooks import Runbook
 from cribrum.store import IncidentSignal
@@ -92,6 +94,15 @@ _KINDS_FIELD = (
     + "".join(f"  {kind}: {_KIND_MEANINGS[kind]}\n" for kind in KNOWN_KINDS)
 )
 
+# Tanım etiketleyicilerin gördüğü "acil" tanımıyla aynıdır (`evaluation.labeling`).
+_URGENT_FIELD = """\
+- urgent: anahtar o satırın "id" değeri, değer true ya da false. true yalnız o sinyalin
+  kendisi şu an beklemeyecek bir durum anlatıyorsa: iş durmuş (ana bir işlem yapılamıyor,
+  herkesi etkiliyor) ya da yanlış belge, veri kaybı veya güvenlik riski var. Soru, istek,
+  duyuru, çözülmüş ya da sınırlı ve dolanılabilir sorun false. Metnin "acil" demesi tek
+  başına true yapmaz; sakin yazılmış olması false yapmaz.
+"""
+
 
 @dataclass(frozen=True)
 class Prompt:
@@ -102,6 +113,8 @@ class Prompt:
     kind_aliases: tuple[str, ...] = ()
     # Kısa ad -> o satırın temsil ettiği aynı metinli sinyallerin tümü (temsilci dahil).
     members: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    # Kullanıcı yazısı olan satırların kısa adları: yanıtta her biri için acil yargısı istenir.
+    urgent_aliases: tuple[str, ...] = ()
 
     @property
     def needs_kind(self) -> bool:
@@ -143,8 +156,16 @@ def build_prompt(signals: Sequence[IncidentSignal], cards: Sequence[Runbook]) ->
     shape = '{"signals": ["S1"], "runbook_id": "..."'
     if kind_aliases:
         shape += ', "kinds": {' + ", ".join(f'"{a}": "..."' for a in kind_aliases) + "}"
+    urgent_aliases = tuple(
+        alias for alias, group, _ in lines if not is_machine(group[0].source_type)
+    )
+    if urgent_aliases:
+        shape += ', "urgent": {' + ", ".join(f'"{a}": false' for a in urgent_aliases) + "}"
     shape += "}"
-    instructions = f"{_INTRO}{shape}\n{_FIELDS}{_KINDS_FIELD if kind_aliases else ''}"
+    instructions = (
+        f"{_INTRO}{shape}\n{_FIELDS}{_KINDS_FIELD if kind_aliases else ''}"
+        f"{_URGENT_FIELD if urgent_aliases else ''}"
+    )
     # Yalnız kimlik ve başlık. Belirtiler de verilince küçük model daha sık yanlış kart seçti
     # (2026-11-30, 21 model çağrısı: doğru kart 16, belirtisiz 20; senaryolar elle yazılmış
     # sentetik).
@@ -159,10 +180,13 @@ def build_prompt(signals: Sequence[IncidentSignal], cards: Sequence[Runbook]) ->
         aliases={alias: group[0].id for alias, group, _ in lines},
         kind_aliases=kind_aliases,
         members={alias: tuple(s.id for s in group) for alias, group, _ in lines},
+        urgent_aliases=urgent_aliases,
     )
 
 
-def response_schema(kind_aliases: Sequence[str]) -> dict[str, object]:
+def response_schema(
+    kind_aliases: Sequence[str], urgent_aliases: Sequence[str] = ()
+) -> dict[str, object]:
     """Yapılandırılmış çıktı şeması.
 
     `runbook_id` ve `signals` yalnız biçimce sınırlıdır, aday ve sinyal listesiyle değil: model
@@ -188,6 +212,13 @@ def response_schema(kind_aliases: Sequence[str]) -> dict[str, object]:
             "required": list(kind_aliases),
             "additionalProperties": False,
         }
+    if urgent_aliases:
+        properties["urgent"] = {
+            "type": "object",
+            "properties": {alias: {"type": "boolean"} for alias in urgent_aliases},
+            "required": list(urgent_aliases),
+            "additionalProperties": False,
+        }
     schema = {
         "type": "object",
         "properties": properties,
@@ -203,9 +234,13 @@ class Answer:
     runbook_id: str
     # Kısa ad -> tür; yalnız istenen kısa adlar (istenmediyse boş).
     kinds: Mapping[str, str] = field(default_factory=dict)
+    # Kısa ad -> acil yargısı; yalnız istenen kısa adlar.
+    urgent: Mapping[str, bool] = field(default_factory=dict)
 
 
-def parse_answer(text: str, kind_aliases: Sequence[str] = ()) -> Answer | None:
+def parse_answer(
+    text: str, kind_aliases: Sequence[str] = (), urgent_aliases: Sequence[str] = ()
+) -> Answer | None:
     """Yanıtı okur; şemaya uymuyorsa `None`.
 
     Şemadaki desen ve sayı sınırları burada da uygulanır: dayanak sinyali olmayan, desene
@@ -238,7 +273,17 @@ def parse_answer(text: str, kind_aliases: Sequence[str] = ()) -> Answer | None:
         if not all(isinstance(kind, str) and kind in KNOWN_KINDS for kind in found.values()):
             return None
         given = {alias: found[alias] for alias in kind_aliases}
-    return Answer(signals=tuple(dict.fromkeys(signals)), runbook_id=runbook_id, kinds=given)
+    urgent: dict[str, bool] = {}
+    if urgent_aliases:
+        found = value.get("urgent")
+        if not isinstance(found, dict) or set(found) != set(urgent_aliases):
+            return None
+        if not all(isinstance(flag, bool) for flag in found.values()):
+            return None
+        urgent = {alias: found[alias] for alias in urgent_aliases}
+    return Answer(
+        signals=tuple(dict.fromkeys(signals)), runbook_id=runbook_id, kinds=given, urgent=urgent
+    )
 
 
 def clean(text: str) -> str:

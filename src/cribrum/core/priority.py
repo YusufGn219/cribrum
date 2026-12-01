@@ -20,8 +20,12 @@ Türü bilinmeyen sinyal (`unknown` ya da tabloda olmayan ad):
   - söylemediyse (sinyal isteme giremedi) en az izle (`unprompted`): sessizce yok sayılmaz.
 Türü bilinen sinyalde model türü hiçbir şeyi değiştirmez.
 
+Modelin acil yargısı (`model_urgent`): model bir sinyalin beklemeyecek bir durum anlattığını
+söylerse o sinyal acil sayılır (`model_urgent`). Yalnız yükseltir; "değil" demesi hiçbir kuralı
+düşürmez. Hangi sinyallerin sorulacağına çağıran karar verir (yalnız kullanıcı yazısı).
+
 Sonuç, olay önceliğine ulaşan sinyallerin sırasını da verir (`Assessment.top`) ve
-bunlardan hangilerinin o düzeye model türü olmadan, kod kurallarıyla ulaştığını
+bunlardan hangilerinin o düzeye model yargısı olmadan, kod kurallarıyla ulaştığını
 (`Assessment.top_by_code`): acil önceliğin kanıt denetimi (`core.evidence`) bunlara bakar.
 """
 
@@ -41,7 +45,7 @@ from cribrum.core.entities import fold
 Priority = Literal["bilgi", "izle", "mudahale", "acil"]
 # Önceliğin nereden geldiği. `entity`: türü bilinmeyen sinyalin varlık tabanı.
 # `unprompted`: türü bilinmeyen, isteme giremediği için modelden türü alınamamış sinyal.
-PrioritySource = Literal["kind", "phrase", "entity", "model_kind", "unprompted"]
+PrioritySource = Literal["kind", "phrase", "entity", "model_urgent", "model_kind", "unprompted"]
 
 # Küçükten büyüğe.
 PRIORITIES: tuple[Priority, ...] = get_args(Priority)
@@ -56,12 +60,15 @@ KNOWN_KINDS = tuple(kind for kind in kinds.ALL if kind != kinds.UNKNOWN)
 _NO_PHRASE_KINDS = frozenset({kinds.MAINTENANCE, kinds.INFO})
 # Aynı düzeyi birden çok kural veriyorsa hangisi yazılır (büyük önce): kod, modelden önce.
 _SOURCE_RANK: dict[str, int] = {
-    "kind": 4,
-    "phrase": 3,
-    "entity": 2,
+    "kind": 5,
+    "phrase": 4,
+    "entity": 3,
+    "model_urgent": 2,
     "model_kind": 1,
     "unprompted": 0,
 }
+# Düzeye modelin yargısıyla ulaşılan kaynaklar: kod kuralı sayılmaz.
+_FROM_MODEL = frozenset({"model_urgent", "model_kind"})
 
 
 class SignalFacts(Protocol):
@@ -135,13 +142,17 @@ class PriorityRules:
         signals: Sequence[SignalFacts],
         *,
         model_kinds: Sequence[str | None] | None = None,
+        model_urgent: Sequence[bool] | None = None,
     ) -> Assessment | None:
         """Olayın önceliği; hiçbir kural bir şey söylemiyorsa `None`.
 
         `model_kinds`: `signals` ile aynı sırada, modelin her sinyal için söylediği tür
         (`None`: söylemedi). Verilmezse model türleri kullanılmaz (model çağrılmadı ya da
         yanıtı reddedildi) ve türü bilinmeyen sinyale taban uygulanmaz.
+        `model_urgent`: aynı sırada, modelin o sinyale acil deyip demediği.
         """
+        if model_urgent is not None and len(model_urgent) != len(signals):
+            raise ValueError("model_urgent must have one entry per signal")
         if model_kinds is not None:
             if len(model_kinds) != len(signals):
                 raise ValueError("model_kinds must have one entry per signal")
@@ -155,8 +166,11 @@ class PriorityRules:
         # Model "şikâyet" dediği türü bilinmeyen sinyaller de şikâyet sayısına girer.
         complaints = sum(s.kind == kinds.COMPLAINT for s in signals) + given.count(kinds.COMPLAINT)
         levels: list[Assessment | None] = []
-        for signal, model_kind in zip(signals, given, strict=True):
+        urgent = [False] * len(signals) if model_urgent is None else model_urgent
+        for signal, model_kind, is_urgent in zip(signals, given, urgent, strict=True):
             found: list[Assessment] = []
+            if is_urgent:
+                found.append(Assessment("acil", "model_urgent"))
             if signal.kind in KNOWN_KINDS:
                 level = kind_priority(signal.kind, signal.entity, complaints)
                 found.append(Assessment(level, "kind"))
@@ -180,8 +194,8 @@ class PriorityRules:
         top = tuple(
             i for i, a in enumerate(levels) if a is not None and a.priority == best.priority
         )
-        # Eşit düzeyde kod kuralı modelden önce yazılır: `model_kind` kaldıysa kod ulaşmadı.
-        top_by_code = tuple(i for i in top if levels[i].source != "model_kind")
+        # Eşit düzeyde kod kuralı modelden önce yazılır: model kaynağı kaldıysa kod ulaşmadı.
+        top_by_code = tuple(i for i in top if levels[i].source not in _FROM_MODEL)
         return Assessment(best.priority, best.source, top, top_by_code)
 
 

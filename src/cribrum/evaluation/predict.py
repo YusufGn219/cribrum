@@ -34,6 +34,8 @@ class Prediction:
     attempts: int
     seconds: float | None
     prompt_tokens: int | None
+    # Önceliğin nereden geldiği; eski tahmin dosyalarında yoktur.
+    source: str | None = None
 
 
 def router() -> PackRouter:
@@ -78,6 +80,7 @@ def predict(
                 attempts=result.attempts,
                 seconds=result.duration_seconds,
                 prompt_tokens=result.prompt_tokens,
+                source=result.priority_source,
             )
         )
     return predictions
@@ -96,7 +99,9 @@ def export_prompts(records: Sequence[EvalRecord]) -> list[dict[str, object]]:
             {
                 "issue": record.issue,
                 "prompt": prompt.text,
-                "schema": response_schema(prompt.kind_aliases)["json_schema"]["schema"],
+                "schema": response_schema(prompt.kind_aliases, prompt.urgent_aliases)[
+                    "json_schema"
+                ]["schema"],
             }
         )
     return out

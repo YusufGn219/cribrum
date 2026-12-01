@@ -269,3 +269,36 @@ def test_asked_kinds_must_name_each_asked_signal_once(kinds):
 
 def test_old_single_kind_field_is_not_enough():
     assert parse_answer(json.dumps({**GOOD, "kind": "outage"}), ("S1",)) is None
+
+
+def test_urgency_is_asked_only_for_user_text():
+    signals = [
+        signal(1, source_type="support_form", kind="complaint"),
+        signal(2, source_type="app_log", kind="error", title="b"),
+    ]
+
+    prompt = build_prompt(signals, CARDS)
+
+    assert len(prompt.urgent_aliases) == 1
+    schema = response_schema(prompt.kind_aliases, prompt.urgent_aliases)["json_schema"]["schema"]
+    assert schema["properties"]["urgent"]["required"] == list(prompt.urgent_aliases)
+    assert "urgent" in schema["required"]
+    machine = build_prompt([signals[1]], CARDS)
+    assert machine.urgent_aliases == () and "- urgent:" not in machine.text
+
+
+@pytest.mark.parametrize(
+    "urgent",
+    [None, {}, {"S1": "true"}, {"S1": 1}, {"S2": True}, {"S1": True, "S2": True}, [True]],
+)
+def test_answer_without_a_proper_urgency_judgement_is_rejected(urgent):
+    value = dict(GOOD) if urgent is None else {**GOOD, "urgent": urgent}
+
+    assert parse_answer(json.dumps(value), (), ("S1",)) is None
+
+
+def test_urgency_judgement_is_read_only_when_asked():
+    text = json.dumps({**GOOD, "urgent": {"S1": True}})
+
+    assert parse_answer(text, (), ("S1",)).urgent == {"S1": True}
+    assert parse_answer(text).urgent == {}
