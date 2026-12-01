@@ -1,6 +1,11 @@
 """Gruplama koşusu.
 
-- Olaylar her seferinde tüm sinyallerden yeniden hesaplanır (`cribrum.core.grouping`).
+- Artımlıdır: yalnız bekleyen sinyallerin etkileyebileceği olaylar yeniden hesaplanır
+  (`store.load_grouping_scope`); kural `cribrum.core.grouping`'tedir ve sonuç baştan
+  hesapla aynıdır. `full=True` her şeyi baştan hesaplar. Çok eski zamanlı bir sinyal,
+  ondan sonraki bütün olayları yeniden hesaplatır.
+- Rapordaki `signals`, `incidents` ve `needs_triage` toplamdır, `new`/`updated`/`removed` bu
+  koşunundur.
 - Koşunun tamamı tek işlemdir ve Postgres kilidiyle (advisory lock) sıraya girer.
 - Kilit beklemesi sınırlıdır (`LOCK_TIMEOUT_MS`): süre dolarsa veritabanı hatası olur.
 - Yalnız değişen yazılır: değişiklik yoksa ikinci koşu hiçbir satıra dokunmaz
@@ -15,13 +20,14 @@ from dataclasses import dataclass
 import psycopg
 from psycopg.pq import TransactionStatus
 
-from cribrum.core.grouping import group_points
+from cribrum.core.grouping import GROUPING_WINDOW, group_points
 from cribrum.store import (
+    count_grouped,
     delete_incidents,
     insert_incident,
     link_signals,
-    load_incidents,
-    load_signal_points,
+    load_grouping_scope,
+    mark_grouped,
     update_incident,
 )
 
@@ -41,8 +47,8 @@ class GroupingReport:
     needs_triage: int
 
 
-def group_signals(conn: psycopg.Connection) -> GroupingReport:
-    """Olayları yeniden kurar ve commit eder."""
+def group_signals(conn: psycopg.Connection, *, full: bool = False) -> GroupingReport:
+    """Olayları günceller ve commit eder. `full`: artımlı yerine her şeyi baştan hesaplar."""
     # Açık işlem içinde `transaction()` yalnız savepoint olur: gruplama commit edilmeden kalır.
     if conn.info.transaction_status != TransactionStatus.IDLE:
         raise RuntimeError("group_signals() needs an idle connection; commit or roll back first")
@@ -51,10 +57,10 @@ def group_signals(conn: psycopg.Connection) -> GroupingReport:
         conn.execute("SELECT set_config('lock_timeout', %s, true)", (str(LOCK_TIMEOUT_MS),))
         # Kilit, okumadan önce alınır: bekleyen koşu öncekinin yazdıklarını görür.
         conn.execute("SELECT pg_advisory_xact_lock(%s)", (_LOCK_ID,))
-        points, links = load_signal_points(conn)
-        stored = load_incidents(conn)
+        scope = load_grouping_scope(conn, window=GROUPING_WINDOW, full=full)
+        links, stored = scope.links, scope.stored
 
-        incidents = group_points(points)
+        incidents = group_points(scope.points)
         flagged = {row.id for row in stored.values() if row.needs_triage}
         rows = [
             incident.to_row(
@@ -85,12 +91,14 @@ def group_signals(conn: psycopg.Connection) -> GroupingReport:
         )
         gone = sorted(stored.keys() - {row.id for row in rows})
         delete_incidents(conn, gone)
+        mark_grouped(conn, scope.waiting)
+        signals, total, needs_triage = count_grouped(conn)
 
     return GroupingReport(
-        signals=len(points),
-        incidents=len(rows),
+        signals=signals,
+        incidents=total,
         new=new,
         updated=updated,
         removed=len(gone),
-        needs_triage=sum(row.needs_triage for row in rows),
+        needs_triage=needs_triage,
     )

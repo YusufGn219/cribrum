@@ -106,7 +106,7 @@ def test_pending_incident_index_is_partial(db):
 
 
 def test_existing_data_survives_005(empty_db, monkeypatch):
-    every = migrations_module.available()
+    every = [m for m in migrations_module.available() if m.version <= 5]
     up_to_004 = [m for m in every if m.version <= 4]
     monkeypatch.setattr(migrations_module, "available", lambda: up_to_004)
     migrate(empty_db)

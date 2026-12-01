@@ -135,6 +135,18 @@ def build_parser() -> argparse.ArgumentParser:
     ingest.add_argument("files", nargs="+", type=Path, metavar="FILE")
     ingest.add_argument("--source-id", required=True, help="identifier of the data source")
 
+    group = commands.add_parser(
+        "group",
+        help="group signals into incidents",
+        description=(
+            "Update incidents for new and changed signals. With --full, recompute every "
+            "incident from all signals (same result, slower). Exit code: 0 ok, 1 failure, "
+            "2 usage or settings."
+        ),
+        allow_abbrev=False,
+    )
+    group.add_argument("--full", action="store_true", help="recompute everything")
+
     reprocess = commands.add_parser(
         "reprocess",
         help="retry quarantined and outdated records",
@@ -330,6 +342,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _migrate(settings)
     if args.command == "worker":
         return run_worker(settings, once=args.once)
+    if args.command == "group":
+        return _regroup(settings, args.full)
     if args.command == "reprocess":
         return _reprocess(settings, llm_settings, args.limit)
     if args.command == "feedback":
@@ -562,6 +576,21 @@ def _migrate(settings: Settings) -> int:
         print(f"applied: {name}")
     print(f"{settings.database_label}: {len(applied)} migration(s) applied, schema is current")
     return 0
+
+
+def _regroup(settings: Settings, full: bool) -> int:
+    try:
+        with _connect(settings) as conn:
+            ensure_current(conn)
+            print(f"grouping {settings.database_label} (env: {settings.env})")
+            grouped = _group(settings, conn, "grouping did not happen", full=full)
+    except SchemaOutdatedError as exc:
+        _schema_error(exc)
+        return EXIT_FAILURE
+    except psycopg.Error as exc:
+        _database_error(settings, exc)
+        return EXIT_FAILURE
+    return 0 if grouped else EXIT_FAILURE
 
 
 def _ingest(settings: Settings, files: list[Path], source_id: str) -> int:
@@ -815,10 +844,12 @@ def _feedback_save(settings: Settings, feedback: Feedback) -> int:
     return 0
 
 
-def _group(settings: Settings, conn: psycopg.Connection, failure_message: str) -> bool:
+def _group(
+    settings: Settings, conn: psycopg.Connection, failure_message: str, *, full: bool = False
+) -> bool:
     """Gruplamayı çalıştırıp özetini yazar; veritabanı hatasında `False` döner."""
     try:
-        report = group_signals(conn)
+        report = group_signals(conn, full=full)
     except psycopg.Error as exc:
         _database_error(settings, exc)
         _error(failure_message)

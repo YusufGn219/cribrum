@@ -47,9 +47,9 @@ birbirini bekler, kilitlenmez (deadlock). Sürekli çalışan işçilerin sahipl
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Literal
 
 import psycopg
@@ -125,7 +125,10 @@ def insert_signal(conn: psycopg.Connection, signal: Signal) -> None:
 
 
 def update_signal(conn: psycopg.Connection, signal: Signal) -> None:
-    """Yeniden çevrilen sinyali yerinde günceller; `id`, `raw_ref` ve olay bağı değişmez."""
+    """Yeniden çevrilen sinyali yerinde günceller; `id`, `raw_ref` ve olay bağı değişmez.
+
+    `needs_grouping` açılır: bağ aynı kaldığından artımlı gruplama değişikliği bundan görür.
+    """
     cursor = conn.execute(
         """
         UPDATE signals SET
@@ -133,7 +136,7 @@ def update_signal(conn: psycopg.Connection, signal: Signal) -> None:
             received_at = %(received_at)s, occurred_at = %(occurred_at)s,
             entity = %(entity)s, kind = %(kind)s, title = %(title)s, body = %(body)s,
             truncated = %(truncated)s, attributes = %(attributes)s, dedup_key = %(dedup_key)s,
-            confidence = %(confidence)s, provenance = %(provenance)s
+            confidence = %(confidence)s, provenance = %(provenance)s, needs_grouping = true
         WHERE id = %(id)s AND raw_ref = %(raw_ref)s
         """,
         _signal_values(signal),
@@ -233,37 +236,128 @@ def resolve_quarantine(conn: psycopg.Connection, raw_id: str) -> None:
         raise RuntimeError(f"unresolved quarantine row was not found (raw_id: {raw_id[:12]})")
 
 
-def load_signal_points(
-    conn: psycopg.Connection,
-) -> tuple[list[SignalPoint], dict[str, str | None]]:
-    """Tüm sinyallerin gruplama alanları ve her sinyalin şu anki olay bağı."""
-    points: list[SignalPoint] = []
-    links: dict[str, str | None] = {}
-    rows = conn.execute(
-        """
-        SELECT id, COALESCE(occurred_at, received_at), entity, kind, source_type, dedup_key,
-               incident_id
-        FROM signals
-        """
+@dataclass
+class GroupingScope:
+    """Bir gruplama koşusunun yeniden hesaplayacağı parça."""
+
+    points: list[SignalPoint] = field(default_factory=list)
+    # Sinyal kimliği -> şu anki olay bağı.
+    links: dict[str, str | None] = field(default_factory=dict)
+    # Parçadaki saklanan olaylar; hesapta yeniden oluşmayanı silinir.
+    stored: dict[str, IncidentRow] = field(default_factory=dict)
+    # Koşu bitince `needs_grouping` işareti kapatılacak sinyaller.
+    waiting: list[str] = field(default_factory=list)
+
+
+_POINT_COLUMNS = (
+    "id, COALESCE(occurred_at, received_at), entity, kind, source_type, dedup_key, "
+    "incident_id, needs_grouping"
+)
+_INCIDENT_COLUMNS = (
+    "id, first_at, last_at, signal_count, entities, source_types, kinds, needs_triage"
+)
+
+
+def load_grouping_scope(
+    conn: psycopg.Connection, *, window: timedelta, full: bool = False
+) -> GroupingScope:
+    """`full`: bütün sinyaller ve olaylar. Değilse yalnız bekleyen sinyallerin etkileyebileceği
+    olaylar; sonuç baştan hesapla aynıdır:
+
+    - Sinyaller zaman sırasıyla işlendiğinden en erken değişiklikten (`T`; değişen sinyalin
+      eski zamanı için bağlı olduğu olayın başlangıcı) önceki durum değişmez.
+    - `T`'den sonra varlık eşleşmesiyle uzayabilecek olay, son sinyali `T - window`'dan
+      eski olmayandır.
+    - `dedup_key` eşleşmesinde süre sınırı yoktur: bekleyen sinyallerin anahtarını taşıyan
+      olaylar yaşına bakılmadan alınır. Saklanan olaylar anahtar paylaşmadığından (paylaşsa
+      birleşirdi) tek adım yeter.
+
+    Gruplama kilidi altında çağrılır. Bu arada alımın eklediği sinyaller bu koşuya girmez,
+    işaretli kalır.
+    """
+    scope = GroupingScope()
+    if full:
+        _add_points(scope, conn.execute(f"SELECT {_POINT_COLUMNS} FROM signals"))
+        _add_incidents(scope, conn.execute(f"SELECT {_INCIDENT_COLUMNS} FROM incidents"))
+        return scope
+
+    # `incident_id IS NULL`: olayı silinen sinyalin işareti kapalı kalmış olabilir.
+    _add_points(
+        scope,
+        conn.execute(
+            f"SELECT {_POINT_COLUMNS} FROM signals WHERE needs_grouping OR incident_id IS NULL"
+        ),
     )
-    for *fields, incident_id in rows:
+    if not scope.points:
+        return scope
+    linked = sorted({link for link in scope.links.values() if link is not None})
+    keys = sorted({p.dedup_key for p in scope.points if p.dedup_key is not None})
+    earliest = min(point.time for point in scope.points)
+    _add_incidents(
+        scope,
+        conn.execute(
+            f"""
+            SELECT {_INCIDENT_COLUMNS} FROM incidents
+            WHERE last_at >= LEAST(
+                      %(earliest)s,
+                      (SELECT min(first_at) FROM incidents WHERE id = ANY(%(linked)s::text[]))
+                  ) - %(window)s
+            UNION
+            SELECT {_INCIDENT_COLUMNS} FROM incidents
+            WHERE id IN (
+                SELECT incident_id FROM signals
+                WHERE dedup_key = ANY(%(keys)s::text[]) AND incident_id IS NOT NULL
+            )
+            """,
+            {"earliest": earliest, "linked": linked, "keys": keys, "window": window},
+        ),
+    )
+    _add_points(
+        scope,
+        conn.execute(
+            f"SELECT {_POINT_COLUMNS} FROM signals "
+            "WHERE incident_id = ANY(%s::text[]) AND NOT needs_grouping",
+            (list(scope.stored),),
+        ),
+    )
+    return scope
+
+
+def _add_points(scope: GroupingScope, rows: Iterable[tuple]) -> None:
+    for *fields, incident_id, needs_grouping in rows:
         point = SignalPoint(*fields)
-        points.append(point)
-        links[point.id] = incident_id
-    return points, links
+        scope.points.append(point)
+        scope.links[point.id] = incident_id
+        if needs_grouping:
+            scope.waiting.append(point.id)
 
 
-def load_incidents(conn: psycopg.Connection) -> dict[str, IncidentRow]:
-    rows = conn.execute(
+def _add_incidents(scope: GroupingScope, rows: Iterable[tuple]) -> None:
+    for row in rows:
+        scope.stored[row[0]] = IncidentRow(
+            *row[:4], tuple(row[4]), tuple(row[5]), tuple(row[6]), row[7]
+        )
+
+
+def mark_grouped(conn: psycopg.Connection, signal_ids: Sequence[str]) -> None:
+    """`needs_grouping` işaretini kapatır."""
+    if signal_ids:
+        conn.execute(
+            "UPDATE signals SET needs_grouping = false WHERE id = ANY(%s) AND needs_grouping",
+            (list(signal_ids),),
+        )
+
+
+def count_grouped(conn: psycopg.Connection) -> tuple[int, int, int]:
+    """`(bir olaya bağlı sinyal, olay, triyaj bekleyen olay)` sayıları."""
+    row = conn.execute(
         """
-        SELECT id, first_at, last_at, signal_count, entities, source_types, kinds, needs_triage
+        SELECT (SELECT count(*) FROM signals WHERE incident_id IS NOT NULL),
+               count(*), count(*) FILTER (WHERE needs_triage)
         FROM incidents
         """
-    )
-    return {
-        row[0]: IncidentRow(*row[:4], tuple(row[4]), tuple(row[5]), tuple(row[6]), row[7])
-        for row in rows
-    }
+    ).fetchone()
+    return row[0], row[1], row[2]
 
 
 def _incident_values(row: IncidentRow) -> dict[str, object]:
@@ -307,10 +401,13 @@ def update_incident(conn: psycopg.Connection, row: IncidentRow) -> None:
 
 
 def link_signals(conn: psycopg.Connection, links: Sequence[tuple[str, str]]) -> None:
-    """`(sinyal kimliği, olay kimliği)` bağlarını yazar; olay satırı önceden var olmalıdır."""
+    """`(sinyal kimliği, olay kimliği)` bağlarını yazar; olay satırı önceden var olmalıdır.
+
+    Aynı yazmada `needs_grouping` kapanır: satır ikinci kez yazılmasın.
+    """
     with conn.cursor() as cursor:
         cursor.executemany(
-            "UPDATE signals SET incident_id = %s WHERE id = %s",
+            "UPDATE signals SET incident_id = %s, needs_grouping = false WHERE id = %s",
             [(incident_id, signal_id) for signal_id, incident_id in links],
         )
 
