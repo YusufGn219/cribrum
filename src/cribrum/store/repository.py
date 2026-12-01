@@ -423,7 +423,8 @@ TRIAGE_LOCK_TIMEOUT_MS = 30_000
 
 TriageStatus = Literal["suggested", "escalated"]
 # `unverified_urgent`: öneri geçerli, ama acil yalnız kullanıcı yazısından geliyor ve makine
-# kaynağında kanıt yok. Kart ve eylem saklanır.
+# kaynağında kanıt yok. `model_urgent`: öncelik modelin acil yargısından geliyor; kanıt olsa da
+# insana gider. İkisinde de kart ve eylem saklanır.
 EscalationReason = Literal[
     "no_procedure",
     "ambiguous_pack",
@@ -431,6 +432,7 @@ EscalationReason = Literal[
     "unknown_runbook",
     "unknown_signal",
     "unverified_urgent",
+    "model_urgent",
 ]
 PackMethod = Literal["source", "keywords", "forced", "ambiguous", "none"]
 

@@ -21,6 +21,7 @@ def test_known_migrations_are_in_order():
         "005_work_claims.sql",
         "006_incremental_grouping.sql",
         "007_model_urgent.sql",
+        "008_model_urgent_escalation.sql",
     ]
 
 

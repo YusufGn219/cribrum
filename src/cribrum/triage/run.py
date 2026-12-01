@@ -6,8 +6,9 @@ Kararı kod verir, model yalnız anlam işi yapar:
   metinli tekrarlarına uygulanır. İsteme giremeyen türü bilinmeyen sinyal en az izle sayılır
   (`unprompted`). Öncelik yükseltilen sonuçlarda da saklanır.
 - Kullanıcı yazısı olan sinyaller için model ayrıca acil olup olmadığını söyler; "evet" kodda
-  o sinyali acile yükseltir (`model_urgent`), "hayır" hiçbir şeyi düşürmez. Model çağrılmayan
-  ya da yanıtı reddedilen olayda bu yargı yoktur.
+  o sinyali acile yükseltir (`model_urgent`), "hayır" hiçbir şeyi düşürmez. Önceliği bu yargı
+  belirlediyse sonuç kanıt bulunsa da insana yükseltilir (`model_urgent` nedeni); öncelik
+  sırası değişmez. Model çağrılmayan ya da yanıtı reddedilen olayda bu yargı yoktur.
 - Acil öncelik yalnız kullanıcı yazısından ya da makine sinyaline modelin söylediği türden
   geliyorsa makine kaynağında kanıt aranır (`core.evidence`). Kanıt yoksa öncelik acil kalır,
   sonuç `unverified_urgent` nedeniyle insana yükseltilir; kart ve eylem saklanır. Başka bir
@@ -61,6 +62,7 @@ from cribrum.llm import (
 )
 from cribrum.store import (
     Candidate,
+    EscalationReason,
     IncidentSignal,
     PendingIncident,
     SavedTriage,
@@ -297,12 +299,18 @@ def _triage(
         for s, kind in zip(signals, model_kinds, strict=True)
     )
     judged = priority(model_kinds, _model_urgent(signals, prompt, answer))
-    unverified = judged.get("urgency_evidence") == "unverified"
+    # Önceliği modelin acil yargısı belirlediyse kanıt bulunsa da insana gider (kanıt durumu
+    # yine yazılır); kanıtsız acilin nedeni ayrıdır.
+    reason: EscalationReason | None = None
+    if judged.get("priority_source") == "model_urgent":
+        reason = "model_urgent"
+    elif judged.get("urgency_evidence") == "unverified":
+        reason = "unverified_urgent"
     result = TriageResult(
         **called,
         **judged,
-        status="escalated" if unverified else "suggested",
-        escalation_reason="unverified_urgent" if unverified else None,
+        status="escalated" if reason else "suggested",
+        escalation_reason=reason,
         cited_signal_ids=cited,
         runbook_id=answer.runbook_id,
         suggested_action=card.action,

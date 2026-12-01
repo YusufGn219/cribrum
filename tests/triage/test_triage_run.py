@@ -709,10 +709,12 @@ def test_model_urgent_raises_a_complaint_and_waits_for_a_human(db, router):
     (row,) = rows(db)
     assert (row["priority"], row["priority_source"]) == ("acil", "model_urgent")
     assert (row["urgency_evidence"], row["status"]) == ("unverified", "escalated")
-    assert row["escalation_reason"] == "unverified_urgent"
+    assert row["escalation_reason"] == "model_urgent"
+    # Kart ve eylem nöbetçiye yine gösterilir.
+    assert (row["runbook_id"], row["suggested_action"] is not None) == ("SAAS-07", True)
 
 
-def test_model_urgent_is_verified_by_a_machine_report(db, router):
+def test_model_urgent_goes_to_a_human_even_when_a_machine_report_verifies_it(db, router):
     _login_complaint(db, entity="search", minutes=0)
     _machine(db, 2, 10, entity="search")
     assert len(list_pending_incidents(db)) == 1
@@ -722,7 +724,23 @@ def test_model_urgent_is_verified_by_a_machine_report(db, router):
 
     (row,) = rows(db)
     assert (row["priority"], row["priority_source"]) == ("acil", "model_urgent")
-    assert (row["urgency_evidence"], row["status"]) == ("verified", "suggested")
+    # Kanıt bulundu ve yazıldı, ama öncelik modelin yargısından geldiği için insana gider.
+    assert (row["urgency_evidence"], row["status"]) == ("verified", "escalated")
+    assert row["escalation_reason"] == "model_urgent"
+
+
+def test_code_urgent_stays_a_suggestion_when_the_model_agrees(db, router):
+    # Kod kuralı zaten acil diyor (ifade listesi): model de "evet" derse kaynak kod kalır.
+    signal_id = add_signal(db, 1, URGENT, source_type="app_log", kind="error")
+
+    run(db, router, FakeLLM(db, answer()))
+
+    row = row_of(db, signal_id)
+    assert (row["priority_source"], row["urgency_evidence"], row["status"]) == (
+        "phrase",
+        "machine",
+        "suggested",
+    )
 
 
 def test_urgency_of_a_rejected_answer_is_ignored(db, router):

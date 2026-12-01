@@ -20,7 +20,7 @@ from cribrum.triage.prompt import build_prompt, response_schema
 from cribrum.triage.run import Complete, is_request_error, triage_signals
 
 # Kartın saklandığı ve operatöre gösterildiği durumlar.
-_CARD_SHOWN = (None, "unverified_urgent")
+_CARD_SHOWN = (None, "unverified_urgent", "model_urgent")
 
 
 @dataclass(frozen=True)
